@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../integrations/supabase/client';
+import { apiFetch } from '../lib/api';
 
 export const ROLES = {
   feature_user: {
@@ -209,43 +210,10 @@ export function AuthProvider({ children }) {
 
     const normalizedEmail = (session.user.email || '').toLowerCase();
 
-    // 1. Check local storage cache for pre-assigned operational roles
+    // Sync account with backend SQLite database using verified Bearer JWT token
+    // (fail-closed: never reads client localStorage or static JSON files for roles)
     try {
-      const cached = typeof window !== 'undefined' ? window.localStorage.getItem(`aegis_role_${normalizedEmail}`) : null;
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed?.role && ALLOWED_ROLES.includes(parsed.role) && parsed.role !== 'feature_user') {
-          role = parsed.role;
-          facilityId = parsed.facility_id || 'FACILITY-01';
-          hasFacilityAccess = Boolean(facilityId && ALLOWED_FACILITY_ROLES.includes(role));
-        }
-      }
-    } catch {
-      // Local storage lookup fail-safe
-    }
-
-    // 2. Check static assigned_roles.json (written by backend/manage_roles.py and served by Vite)
-    try {
-      const assignedRes = await fetch('./assigned_roles.json');
-      if (assignedRes.ok) {
-        const assignedMap = await assignedRes.json();
-        const userAssigned = assignedMap[normalizedEmail];
-        if (userAssigned?.role && ALLOWED_ROLES.includes(userAssigned.role) && userAssigned.role !== 'feature_user') {
-          role = userAssigned.role;
-          facilityId = userAssigned.facility_id || 'FACILITY-01';
-          hasFacilityAccess = Boolean(facilityId && ALLOWED_FACILITY_ROLES.includes(role));
-        }
-      }
-    } catch {
-      // assigned_roles.json lookup fail-safe
-    }
-
-    // 3. Sync account with backend SQLite database (when Flask server is running)
-    try {
-      const syncUrl = typeof window !== 'undefined' && window.location.port === '8080'
-        ? '/api/users/sync'
-        : 'http://127.0.0.1:5000/api/users/sync';
-      const syncRes = await fetch(syncUrl, {
+      const syncRes = await apiFetch('/api/users/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -256,7 +224,7 @@ export function AuthProvider({ children }) {
           provider: 'google'
         })
       });
-      if (syncRes.ok) {
+      if (syncRes?.ok) {
         const syncData = await syncRes.json();
         if (syncData?.user?.role && ALLOWED_ROLES.includes(syncData.user.role) && syncData.user.role !== 'feature_user') {
           role = syncData.user.role;
@@ -268,55 +236,13 @@ export function AuthProvider({ children }) {
       // Backend sync is fail-safe
     }
 
-    // 4. Resolve pending access request status
+    // Resolve pending access request status strictly from authenticated backend API
     let activePending = null;
-
-    // A. Check localStorage first
     try {
-      const pendingRaw = typeof window !== 'undefined' ? window.localStorage.getItem(`aegis_pending_${normalizedEmail}`) : null;
-      if (pendingRaw) {
-        const parsed = JSON.parse(pendingRaw);
-        if (parsed?.status === 'pending' && parsed?.role && parsed.role !== role) {
-          activePending = parsed;
-        } else {
-          if (typeof window !== 'undefined') {
-            window.localStorage.removeItem(`aegis_pending_${normalizedEmail}`);
-          }
-        }
-      }
-    } catch {}
-
-    // B. Check static role_requests.json (synced by backend when app.py / manage_roles runs)
-    try {
-      const reqRes = await fetch('./role_requests.json');
-      if (reqRes.ok) {
-        const reqMap = await reqRes.json();
-        const existingReq = reqMap[normalizedEmail];
-        if (existingReq) {
-          if (existingReq.status === 'pending' && existingReq.requested_role !== role) {
-            activePending = {
-              role: existingReq.requested_role,
-              facilityId: existingReq.facility_id || 'FACILITY-01',
-              status: 'pending',
-              requestedAt: existingReq.created_at
-            };
-          } else if (existingReq.status !== 'pending' || existingReq.requested_role === role) {
-            activePending = null;
-            if (typeof window !== 'undefined') {
-              window.localStorage.removeItem(`aegis_pending_${normalizedEmail}`);
-            }
-          }
-        }
-      }
-    } catch {}
-
-    // C. Check live backend /api/roles/status if available
-    try {
-      const statusUrl = typeof window !== 'undefined' && window.location.port === '8080'
-        ? `/api/roles/status?email=${encodeURIComponent(normalizedEmail)}`
-        : `http://127.0.0.1:5000/api/roles/status?email=${encodeURIComponent(normalizedEmail)}`;
-      const statusRes = await fetch(statusUrl, { signal: AbortSignal.timeout(1200) });
-      if (statusRes.ok) {
+      const statusRes = await apiFetch(`/api/roles/request-status?email=${encodeURIComponent(normalizedEmail)}`, {
+        timeoutMs: 1500
+      });
+      if (statusRes?.ok) {
         const statusData = await statusRes.json();
         if (statusData?.has_request && statusData.request) {
           const req = statusData.request;
@@ -329,13 +255,12 @@ export function AuthProvider({ children }) {
             };
           } else if (req.status !== 'pending' || req.requested_role === role) {
             activePending = null;
-            if (typeof window !== 'undefined') {
-              window.localStorage.removeItem(`aegis_pending_${normalizedEmail}`);
-            }
           }
         }
       }
-    } catch {}
+    } catch {
+      // Status check is fail-safe
+    }
 
     setPendingRequest(activePending);
 
@@ -477,9 +402,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   /**
-   * Menu-driven role assignment request to the backend.
-   * Sends user email, requested role, and facility ID to /api/users/assign-role.
-   * Updates state immediately to reflect new permissions and facility access.
+   * Privileged role assignment request to the backend (Manager/Admin only).
+   * Requires server authorization; never persists or trusts client-side role elevation.
    */
   const assignUserRole = useCallback(async ({ email, id, role, facilityId }) => {
     const targetEmail = email || user?.email;
@@ -488,68 +412,42 @@ export function AuthProvider({ children }) {
       throw new Error('No user email available for role assignment.');
     }
 
-    const backendUrl = typeof window !== 'undefined' && window.location.port === '8080'
-      ? '/api/users/assign-role'
-      : 'http://127.0.0.1:5000/api/users/assign-role';
-
-    let backendData = null;
-    try {
-      const res = await fetch(backendUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: targetEmail,
-          id: targetId,
-          role,
-          facility_id: facilityId
-        })
-      });
-      if (res.ok) {
-        backendData = await res.json();
-      } else {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `Backend responded with HTTP ${res.status}`);
-      }
-    } catch (err) {
-      console.warn('[AEGIS Auth] Backend assign-role request warning:', err);
+    const res = await apiFetch('/api/users/assign-role', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: targetEmail,
+        id: targetId,
+        role,
+        facility_id: facilityId
+      })
+    });
+    if (!res) {
+      throw new Error('Backend API unavailable. Role provisioning requires an authorized backend server or Supabase Administrator.');
     }
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `Backend responded with HTTP ${res.status}`);
+    }
+    const backendData = await res.json();
 
-    const updatedRole = ALLOWED_ROLES.includes(role) ? role : 'feature_user';
-    const updatedFacilityId = updatedRole === 'feature_user' ? null : (facilityId || 'FACILITY-01');
+    const updatedRole = ALLOWED_ROLES.includes(backendData?.user?.role) ? backendData.user.role : 'feature_user';
+    const updatedFacilityId = backendData?.user?.facility_id || null;
     const updatedHasFacilityAccess = Boolean(updatedFacilityId && ALLOWED_FACILITY_ROLES.includes(updatedRole));
 
-    // Persist to local storage cache so role survives refreshes
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(
-          `aegis_role_${targetEmail.toLowerCase()}`,
-          JSON.stringify({ role: updatedRole, facility_id: updatedFacilityId })
-        );
-      }
-    } catch {
-      // Local storage persist fail-safe
+    if (targetEmail.toLowerCase() === (user?.email || '').toLowerCase()) {
+      setUser(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          role: updatedRole,
+          facility_id: updatedFacilityId,
+          hasFacilityAccess: updatedHasFacilityAccess
+        };
+      });
     }
 
-    setUser(prev => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        role: updatedRole,
-        facility_id: updatedFacilityId,
-        hasFacilityAccess: updatedHasFacilityAccess
-      };
-    });
-
-    // Auto-navigate to operational console if facility access is granted
-    if (updatedHasFacilityAccess && typeof window !== 'undefined' && window.location.hash !== '#console') {
-      window.location.hash = '#console';
-    }
-
-    return backendData || {
-      status: 'success',
-      message: `Role '${updatedRole}' successfully assigned to ${targetEmail}`,
-      user: { role: updatedRole, facility_id: updatedFacilityId }
-    };
+    return backendData;
   }, [user?.email, user?.id]);
 
   /**
@@ -564,10 +462,6 @@ export function AuthProvider({ children }) {
       throw new Error('No user email available for access request.');
     }
 
-    const backendUrl = typeof window !== 'undefined' && window.location.port === '8080'
-      ? '/api/roles/request-access'
-      : 'http://127.0.0.1:5000/api/roles/request-access';
-
     const reqPayload = {
       email: targetEmail,
       id: targetId,
@@ -576,18 +470,19 @@ export function AuthProvider({ children }) {
       facility_id: facilityId || 'FACILITY-01'
     };
 
-    let backendData = null;
-    try {
-      const res = await fetch(backendUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reqPayload)
-      });
-      if (res.ok) {
-        backendData = await res.json();
-      }
-    } catch (err) {
-      console.warn('[AEGIS Auth] Backend access request warning:', err);
+    const res = await apiFetch('/api/roles/request-access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reqPayload)
+    });
+
+    if (!res) {
+      throw new Error('Backend API unavailable in static deployment. Contact your facility administrator to update your role in Supabase profiles.');
+    }
+
+    const backendData = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(backendData?.error || `Access request failed (HTTP ${res.status})`);
     }
 
     const reqState = {
@@ -598,42 +493,20 @@ export function AuthProvider({ children }) {
     };
 
     setPendingRequest(reqState);
-
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(
-          `aegis_pending_${targetEmail.toLowerCase()}`,
-          JSON.stringify(reqState)
-        );
-      }
-    } catch {}
-
-    return backendData || {
-      status: 'pending',
-      message: `Access request for '${reqPayload.role}' submitted. Awaiting administrator verification in the backend.`,
-      request: reqState
-    };
+    return backendData;
   }, [user?.email, user?.id, user?.name]);
 
   const cancelRoleRequest = useCallback(async () => {
-    const targetEmail = user?.email;
     setPendingRequest(null);
-    if (targetEmail && typeof window !== 'undefined') {
-      try {
-        window.localStorage.removeItem(`aegis_pending_${targetEmail.toLowerCase()}`);
-      } catch {}
-      try {
-        const cancelUrl = window.location.port === '8080'
-          ? '/api/roles/approve-request'
-          : 'http://127.0.0.1:5000/api/roles/approve-request';
-        await fetch(cancelUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: targetEmail, action: 'reject', reviewer: 'User (Withdrawn)' })
-        });
-      } catch {}
+    try {
+      await apiFetch('/api/roles/withdraw-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+    } catch {
+      // ignore offline
     }
-  }, [user?.email]);
+  }, []);
 
   /**
    * Starts the real Google OAuth flow through Supabase Auth.

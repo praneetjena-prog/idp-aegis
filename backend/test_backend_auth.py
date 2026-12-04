@@ -1,254 +1,441 @@
-import unittest
-import json
-import base64
 import os
-import sqlite3
 import sys
+import json
+import time
+import shutil
+import tempfile
+import unittest
 
-# Ensure backend directory is in path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import app
+import app as app_module
+from security import create_hs256_jwt
 
-class TestBackendAuth(unittest.TestCase):
+
+TEST_JWT_SECRET = "test-unit-hs256-jwt-secret-key-0123456789abcdef"
+TEST_ADMIN_SECRET = "test-unit-admin-secret-987654321"
+TEST_INGEST_KEY = "test-unit-device-ingest-key-abc123"
+
+
+def make_jwt(sub="uid-user-1", email="user@example.com", exp_offset=3600, secret=TEST_JWT_SECRET):
+    claims = {
+        "sub": sub,
+        "email": email,
+        "role": "authenticated",
+        "iat": int(time.time()),
+        "exp": int(time.time()) + exp_offset,
+    }
+    return create_hs256_jwt(claims, secret)
+
+
+class TestBackendAuthAndSecurity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        app.app.config["TESTING"] = True
-        cls.client = app.app.test_client()
+        cls.orig_db = app_module.DATABASE
+        cls.orig_jwt_secret = app_module.app.config.get("JWT_SECRET")
+        cls.orig_admin_secret = app_module.app.config.get("ADMIN_SECRET")
+        cls.orig_ingest_key = app_module.app.config.get("INGEST_KEY")
 
-    def create_fake_jwt(self, user_id, email="test@gmail.com"):
-        header = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).decode().rstrip("=")
-        payload = base64.urlsafe_b64encode(json.dumps({"sub": user_id, "email": email}).encode()).decode().rstrip("=")
-        return f"{header}.{payload}.signature"
+        cls.tmp_dir = tempfile.mkdtemp(prefix="aegis_auth_test_")
+        app_module.DATABASE = os.path.join(cls.tmp_dir, "test_aegis.db")
+        app_module.app.config["TESTING"] = True
+        app_module.app.config["JWT_SECRET"] = TEST_JWT_SECRET
+        app_module.app.config["ADMIN_SECRET"] = TEST_ADMIN_SECRET
+        app_module.app.config["INGEST_KEY"] = TEST_INGEST_KEY
+        app_module.init_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        app_module.DATABASE = cls.orig_db
+        if cls.orig_jwt_secret is None:
+            app_module.app.config.pop("JWT_SECRET", None)
+        else:
+            app_module.app.config["JWT_SECRET"] = cls.orig_jwt_secret
+        if cls.orig_admin_secret is None:
+            app_module.app.config.pop("ADMIN_SECRET", None)
+        else:
+            app_module.app.config["ADMIN_SECRET"] = cls.orig_admin_secret
+        if cls.orig_ingest_key is None:
+            app_module.app.config.pop("INGEST_KEY", None)
+        else:
+            app_module.app.config["INGEST_KEY"] = cls.orig_ingest_key
+        shutil.rmtree(cls.tmp_dir, ignore_errors=True)
+
+    def setUp(self):
+        self.client = app_module.app.test_client()
+        app_module.app.config["INGEST_KEY"] = TEST_INGEST_KEY
+
+    def _provision_user(self, uid, email, role, facility_id="FACILITY-01"):
+        res = self.client.post(
+            "/api/users/assign-role",
+            headers={"X-Admin-Secret": TEST_ADMIN_SECRET},
+            json={"id": uid, "email": email, "role": role, "facility_id": facility_id},
+        )
+        self.assertEqual(res.status_code, 200)
+        return make_jwt(sub=uid, email=email)
 
     def test_feature_docs_accessible(self):
-        """Feature docs endpoint must be accessible and contain no live facility data"""
         res = self.client.get("/api/feature-docs")
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
-        self.assertEqual(data.get("tier"), "feature_user")
+        self.assertEqual(data["tier"], "feature_user")
         self.assertIn("hardware_bom", data)
-        self.assertIn("illustrative_example", data)
+
+    def test_rejects_unauthenticated_forged_alg_none_and_expired_jwt(self):
+        forged_payload = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiIsImVtYWlsIjoiYWRtaW5AZXhhbXBsZS5jb20ifQ.signature"
+        alg_none_token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiIsImVtYWlsIjoiYWRtaW5AZXhhbXBsZS5jb20ifQ.sig"
+        wrong_sig_token = make_jwt(sub="admin-spoof", email="spoof@example.com", secret="wrong-secret-key")
+        expired_token = make_jwt(sub="expired-user", email="expired@example.com", exp_offset=-120)
+
+        bad_headers_list = [
+            {},
+            {"Authorization": f"Bearer {forged_payload}"},
+            {"Authorization": f"Bearer {alg_none_token}"},
+            {"Authorization": f"Bearer {wrong_sig_token}"},
+            {"Authorization": f"Bearer {expired_token}"},
+        ]
+
+        protected_gets = ["/api/latest", "/api/history", "/api/stats", "/api/work-orders", "/api/acknowledgements"]
+        for hdrs in bad_headers_list:
+            for ep in protected_gets:
+                r = self.client.get(ep, headers=hdrs)
+                self.assertEqual(r.status_code, 401, f"Expected 401 for {ep} with headers {hdrs}, got {r.status_code}")
+
+            sync_res = self.client.post("/api/users/sync", headers=hdrs, json={"email": "x@example.com"})
+            self.assertEqual(sync_res.status_code, 401)
 
     def test_sync_user_cannot_escalate_role(self):
-        """User sync cannot self-assign or elevate role to manager from client payload"""
-        user_id = "test_user_new_123"
-        payload = {
-            "id": user_id,
-            "email": "attacker@gmail.com",
-            "name": "Attacker",
-            "role": "manager"  # Attacker attempts role injection
-        }
-        res = self.client.post("/api/users/sync", json=payload)
+        uid = "uid-sync-1"
+        email = "newbie@example.com"
+        token = make_jwt(sub=uid, email=email)
+        res = self.client.post(
+            "/api/users/sync",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "id": uid,
+                "email": email,
+                "name": "Malicious Escalator",
+                "role": "manager",
+                "facility_id": "FACILITY-99",
+            },
+        )
         self.assertEqual(res.status_code, 200)
-        user_data = res.get_json()["user"]
-        self.assertEqual(user_data["role"], "feature_user")
-        self.assertIsNone(user_data["facility_id"])
+        body = res.get_json()
+        self.assertEqual(body["user"]["role"], "feature_user")
+        self.assertIsNone(body["user"]["facility_id"])
 
     def test_sync_user_preserves_admin_assigned_role(self):
-        """User sync preserves pre-existing database-assigned role and facility"""
-        user_id = "admin_assigned_user_456"
-        conn = app.get_db()
-        conn.execute("""
-            INSERT OR REPLACE INTO users (id, email, name, role, facility_id)
-            VALUES (?, ?, ?, ?, ?)
-        """, (user_id, "tech@facility.org", "Tech User", "technician", "FACILITY-01"))
-        conn.commit()
-        conn.close()
+        uid = "uid-tech-sync"
+        email = "tech.sync@facility.org"
+        token = self._provision_user(uid, email, "technician", "FACILITY-01")
 
-        # Attacker tries to sync and downgrade or change role
-        res = self.client.post("/api/users/sync", json={
-            "id": user_id,
-            "email": "tech@facility.org",
-            "role": "auditor"  # should be ignored
-        })
-        self.assertEqual(res.status_code, 200)
-        user_data = res.get_json()["user"]
-        self.assertEqual(user_data["role"], "technician")
-        self.assertEqual(user_data["facility_id"], "FACILITY-01")
+        sync_res = self.client.post(
+            "/api/users/sync",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"id": uid, "email": email, "role": "feature_user"},
+        )
+        self.assertEqual(sync_res.status_code, 200)
+        body = sync_res.get_json()
+        self.assertEqual(body["user"]["role"], "technician")
+        self.assertEqual(body["user"]["facility_id"], "FACILITY-01")
 
     def test_feature_user_denied_sensitive_endpoints(self):
-        """feature_user token is rejected with 403 on operational telemetry endpoints"""
-        uid = "feature_user_789"
-        conn = app.get_db()
-        conn.execute("""
-            INSERT OR REPLACE INTO users (id, email, name, role, facility_id)
-            VALUES (?, ?, ?, ?, ?)
-        """, (uid, "guest@gmail.com", "Guest User", "feature_user", None))
-        conn.commit()
-        conn.close()
+        token = make_jwt(sub="uid-feat-only", email="feat@public.org")
+        self.client.post(
+            "/api/users/sync",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"email": "feat@public.org"},
+        )
 
-        token = self.create_fake_jwt(uid, "guest@gmail.com")
-        headers = {"Authorization": f"Bearer {token}"}
-
-        # 1. /api/latest
-        res = self.client.get("/api/latest", headers=headers)
-        self.assertEqual(res.status_code, 403)
-        self.assertEqual(res.get_json().get("code"), "FACILITY_ACCESS_REQUIRED")
-
-        # 2. /api/history
-        res = self.client.get("/api/history", headers=headers)
-        self.assertEqual(res.status_code, 403)
-
-        # 3. /api/stats
-        res = self.client.get("/api/stats", headers=headers)
-        self.assertEqual(res.status_code, 403)
-
-        # 4. /api/users
-        res = self.client.get("/api/users", headers=headers)
-        self.assertEqual(res.status_code, 403)
+        for ep in ["/api/latest", "/api/history", "/api/stats", "/api/users", "/api/devices", "/api/work-orders", "/api/acknowledgements"]:
+            res = self.client.get(ep, headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(res.status_code, 403, f"feature_user should receive 403 on {ep}")
 
     def test_facility_authorized_user_allowed_operational_endpoints(self):
-        """User with facility role and facility_id is granted operational telemetry"""
-        uid = "manager_user_999"
-        conn = app.get_db()
-        conn.execute("""
-            INSERT OR REPLACE INTO users (id, email, name, role, facility_id)
-            VALUES (?, ?, ?, ?, ?)
-        """, (uid, "manager@facility.org", "Manager", "manager", "FACILITY-A"))
-        conn.commit()
-        conn.close()
+        tech_token = self._provision_user("uid-tech-ops", "tech.ops@facility.org", "technician", "FACILITY-01")
+        mgr_token = self._provision_user("uid-mgr-ops", "mgr.ops@facility.org", "manager", "FACILITY-01")
 
-        token = self.create_fake_jwt(uid, "manager@facility.org")
-        headers = {"Authorization": f"Bearer {token}"}
+        for ep in ["/api/latest", "/api/history", "/api/stats"]:
+            res = self.client.get(ep, headers={"Authorization": f"Bearer {tech_token}"})
+            self.assertEqual(res.status_code, 200, f"Technician should access {ep}")
 
-        res = self.client.get("/api/latest", headers=headers)
-        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.client.get("/api/users", headers={"Authorization": f"Bearer {tech_token}"}).status_code, 403)
+        self.assertEqual(self.client.get("/api/users", headers={"Authorization": f"Bearer {mgr_token}"}).status_code, 200)
 
-        res = self.client.get("/api/history", headers=headers)
-        self.assertEqual(res.status_code, 200)
+    def test_admin_endpoints_fail_closed_without_secret_or_manager(self):
+        tech_token = self._provision_user("uid-tech-nonadmin", "tech.na@facility.org", "technician", "FACILITY-01")
 
-        res = self.client.get("/api/stats", headers=headers)
-        self.assertEqual(res.status_code, 200)
+        for method, path, payload in [
+            ("POST", "/api/users/assign-role", {"email": "x@y.com", "role": "manager"}),
+            ("GET", "/api/roles/requests", None),
+            ("POST", "/api/roles/approve-request", {"email": "x@y.com", "action": "approve"}),
+        ]:
+            unauth = self.client.open(path, method=method, json=payload)
+            self.assertEqual(unauth.status_code, 401, f"{method} {path} should require auth")
 
-    def test_assign_role_success(self):
-        """Menu-driven role assignment assigns role and facility correctly"""
+            non_mgr = self.client.open(path, method=method, headers={"Authorization": f"Bearer {tech_token}"}, json=payload)
+            self.assertEqual(non_mgr.status_code, 403, f"{method} {path} should deny technician")
+
+            wrong_secret = self.client.open(path, method=method, headers={"X-Admin-Secret": "wrong-secret"}, json=payload)
+            self.assertEqual(wrong_secret.status_code, 401)
+
+    def test_assign_role_success_and_validation(self):
+        res_ok = self.client.post(
+            "/api/users/assign-role",
+            headers={"X-Admin-Secret": TEST_ADMIN_SECRET},
+            json={"email": "auditor1@facility.org", "role": "auditor", "facility_id": "FACILITY-02"},
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertEqual(res_ok.get_json()["user"]["role"], "auditor")
+        self.assertEqual(res_ok.get_json()["user"]["facility_id"], "FACILITY-02")
+
+        res_bad_role = self.client.post(
+            "/api/users/assign-role",
+            headers={"X-Admin-Secret": TEST_ADMIN_SECRET},
+            json={"email": "bad@facility.org", "role": "superuser"},
+        )
+        self.assertEqual(res_bad_role.status_code, 400)
+
+        res_missing_email = self.client.post(
+            "/api/users/assign-role",
+            headers={"X-Admin-Secret": TEST_ADMIN_SECRET},
+            json={"role": "technician"},
+        )
+        self.assertEqual(res_missing_email.status_code, 400)
+
+    def test_request_role_access_status_and_withdraw(self):
+        email = "applicant.one@example.com"
+        token = make_jwt(sub="uid-applicant-1", email=email)
+        other_token = make_jwt(sub="uid-applicant-2", email="other.person@example.com")
+
+        req_res = self.client.post(
+            "/api/roles/request-access",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"role": "technician", "facility_id": "FACILITY-01"},
+        )
+        self.assertEqual(req_res.status_code, 201)
+        self.assertEqual(req_res.get_json()["status"], "pending")
+
+        # Both canonical route and legacy alias work for own status
+        for status_route in ["/api/roles/request-status", "/api/roles/status"]:
+            st = self.client.get(
+                f"{status_route}?email={email}",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self.assertEqual(st.status_code, 200)
+            self.assertTrue(st.get_json()["has_request"])
+            self.assertEqual(st.get_json()["request"]["requested_role"], "technician")
+
+        # Other user cannot inspect applicant's request status
+        forbidden_st = self.client.get(
+            f"/api/roles/request-status?email={email}",
+            headers={"Authorization": f"Bearer {other_token}"},
+        )
+        self.assertEqual(forbidden_st.status_code, 403)
+
+        # Applicant withdraws own pending request
+        wd_res = self.client.post(
+            "/api/roles/withdraw-request",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(wd_res.status_code, 200)
+        self.assertEqual(wd_res.get_json()["request_status"], "withdrawn")
+
+    def test_get_and_approve_or_reject_role_request(self):
+        mgr_token = self._provision_user("uid-mgr-gov", "mgr.gov@facility.org", "manager", "FACILITY-01")
+
+        approve_email = "approve.target@example.com"
+        approve_token = make_jwt(sub="uid-approve-1", email=approve_email)
+        self.client.post(
+            "/api/roles/request-access",
+            headers={"Authorization": f"Bearer {approve_token}"},
+            json={"role": "technician", "facility_id": "FACILITY-01"},
+        )
+
+        reject_email = "reject.target@example.com"
+        reject_token = make_jwt(sub="uid-reject-1", email=reject_email)
+        self.client.post(
+            "/api/roles/request-access",
+            headers={"Authorization": f"Bearer {reject_token}"},
+            json={"role": "manager", "facility_id": "FACILITY-01"},
+        )
+
+        pending_list = self.client.get(
+            "/api/roles/requests?status=pending",
+            headers={"Authorization": f"Bearer {mgr_token}"},
+        )
+        self.assertEqual(pending_list.status_code, 200)
+        emails = {r["email"] for r in pending_list.get_json()}
+        self.assertIn(approve_email, emails)
+        self.assertIn(reject_email, emails)
+
+        app_res = self.client.post(
+            "/api/roles/approve-request",
+            headers={"Authorization": f"Bearer {mgr_token}"},
+            json={"email": approve_email, "action": "approve"},
+        )
+        self.assertEqual(app_res.status_code, 200)
+        self.assertEqual(app_res.get_json()["request_status"], "approved")
+        self.assertEqual(app_res.get_json()["role"], "technician")
+
+        rej_res = self.client.post(
+            "/api/roles/approve-request",
+            headers={"Authorization": f"Bearer {mgr_token}"},
+            json={"email": reject_email, "action": "reject"},
+        )
+        self.assertEqual(rej_res.status_code, 200)
+        self.assertEqual(rej_res.get_json()["request_status"], "rejected")
+        self.assertEqual(rej_res.get_json()["role"], "feature_user")
+
+    def test_device_ingest_authentication_and_key_rotation(self):
         payload = {
-            "email": "technician.user@facility.org",
-            "role": "technician",
-            "facility_id": "FACILITY-01"
+            "device_id": "aegis-node-01",
+            "asset_id": "AHU-03",
+            "temperature": 49.5,
+            "humidity": 61.0,
+            "vibration": 2.9,
+            "current": 15.1,
+            "gas": 300,
         }
-        res = self.client.post("/api/users/assign-role", json=payload)
-        self.assertEqual(res.status_code, 200)
-        data = res.get_json()
-        self.assertEqual(data["status"], "success")
-        self.assertEqual(data["user"]["role"], "technician")
-        self.assertEqual(data["user"]["facility_id"], "FACILITY-01")
 
-        # Verify record in database
-        conn = app.get_db()
-        cursor = conn.execute("SELECT role, facility_id FROM users WHERE email = ?", ("technician.user@facility.org",))
-        row = cursor.fetchone()
-        conn.close()
-        self.assertIsNotNone(row)
-        self.assertEqual(row["role"], "technician")
-        self.assertEqual(row["facility_id"], "FACILITY-01")
+        # Missing or invalid key -> 401 on both ingest endpoints
+        for ep in ["/api/sensor-data", "/api/public/ingest"]:
+            self.assertEqual(self.client.post(ep, json=payload).status_code, 401)
+            self.assertEqual(
+                self.client.post(ep, headers={"X-Ingest-Key": "invalid-key"}, json=payload).status_code,
+                401,
+            )
 
-    def test_assign_role_validation(self):
-        """Rejects missing email or invalid role"""
-        # Missing email
-        res = self.client.post("/api/users/assign-role", json={"role": "manager"})
-        self.assertEqual(res.status_code, 400)
+        # Valid X-Ingest-Key accepted
+        ok_res = self.client.post(
+            "/api/sensor-data",
+            headers={"X-Ingest-Key": TEST_INGEST_KEY},
+            json=payload,
+        )
+        self.assertEqual(ok_res.status_code, 201)
+        ok_body = ok_res.get_json()
+        self.assertEqual(ok_body["device_id"], "aegis-node-01")
+        self.assertEqual(ok_body["asset"], "AHU-03")
+        self.assertEqual(ok_body["status"], "Alert")
 
-        # Invalid role
-        res = self.client.post("/api/users/assign-role", json={"email": "bad@org.com", "role": "superadmin"})
-        self.assertEqual(res.status_code, 400)
+        # Device key inspection & rotation restricted to managers
+        tech_token = self._provision_user("uid-tech-dev", "tech.dev@facility.org", "technician", "FACILITY-01")
+        mgr_token = self._provision_user("uid-mgr-dev", "mgr.dev@facility.org", "manager", "FACILITY-01")
 
-    def test_request_role_access(self):
-        """Feature Explorer requests operational role access and request is recorded as pending"""
-        req_email = "applicant.tech@facility.org"
-        payload = {
-            "email": req_email,
-            "name": "Applicant Tech",
-            "role": "technician",
-            "facility_id": "FACILITY-01",
-            "notes": "Testing access request"
-        }
-        res = self.client.post("/api/roles/request-access", json=payload)
-        self.assertEqual(res.status_code, 201)
-        data = res.get_json()
-        self.assertEqual(data["status"], "pending")
-        self.assertEqual(data["email"], req_email)
-        self.assertEqual(data["requested_role"], "technician")
-        self.assertIn("request_id", data)
+        self.assertEqual(self.client.get("/api/devices", headers={"Authorization": f"Bearer {tech_token}"}).status_code, 403)
+        self.assertEqual(self.client.post("/api/devices/rotate-key", headers={"Authorization": f"Bearer {tech_token}"}).status_code, 403)
 
-        # Verify role_requests table
-        conn = app.get_db()
-        cursor = conn.execute("SELECT status, requested_role, facility_id FROM role_requests WHERE email = ? AND status = 'pending'", (req_email,))
-        row = cursor.fetchone()
-        conn.close()
-        self.assertIsNotNone(row)
-        self.assertEqual(row["requested_role"], "technician")
-        self.assertEqual(row["facility_id"], "FACILITY-01")
+        devices_res = self.client.get("/api/devices", headers={"Authorization": f"Bearer {mgr_token}"})
+        self.assertEqual(devices_res.status_code, 200)
+        old_db_key = devices_res.get_json()[0]["ingest_key"]
 
-    def test_get_and_approve_role_request(self):
-        """Backend authority lists pending requests and approves one to provision user"""
-        req_email = "pending.manager@facility.org"
-        # First submit request
-        res = self.client.post("/api/roles/request-access", json={
-            "email": req_email,
-            "name": "Pending Manager",
-            "role": "manager",
-            "facility_id": "FACILITY-02"
-        })
-        self.assertEqual(res.status_code, 201)
-        req_id = res.get_json()["request_id"]
+        rot_res = self.client.post(
+            "/api/devices/rotate-key",
+            headers={"Authorization": f"Bearer {mgr_token}"},
+            json={"device_id": "aegis-node-01"},
+        )
+        self.assertEqual(rot_res.status_code, 200)
+        new_db_key = rot_res.get_json()["ingest_key"]
+        self.assertNotEqual(old_db_key, new_db_key)
 
-        # List pending requests
-        list_res = self.client.get("/api/roles/requests?status=pending")
+        # Disable global env key override so DB key validation path is exercised
+        app_module.app.config["INGEST_KEY"] = ""
+        self.assertEqual(
+            self.client.post("/api/public/ingest", headers={"X-Ingest-Key": old_db_key}, json=payload).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/public/ingest", headers={"X-Ingest-Key": new_db_key}, json=payload).status_code,
+            201,
+        )
+
+    def test_shared_cmms_work_orders_and_acknowledgements(self):
+        tech_token = self._provision_user("uid-cmms-tech", "cmms.tech@fac1.org", "technician", "FACILITY-01")
+        mgr_token = self._provision_user("uid-cmms-mgr", "cmms.mgr@fac1.org", "manager", "FACILITY-01")
+        aud_token = self._provision_user("uid-cmms-aud", "cmms.aud@fac1.org", "auditor", "FACILITY-01")
+        fac2_mgr_token = self._provision_user("uid-cmms-fac2", "cmms.mgr@fac2.org", "manager", "FACILITY-02")
+
+        # Seeded work orders present for FACILITY-01
+        list_res = self.client.get("/api/work-orders", headers={"Authorization": f"Bearer {tech_token}"})
         self.assertEqual(list_res.status_code, 200)
-        requests = list_res.get_json()
-        emails = [r["email"] for r in requests]
-        self.assertIn(req_email, emails)
+        ids = {w["id"] for w in list_res.get_json()}
+        self.assertTrue({"8818", "8819", "8820"}.issubset(ids))
 
-        # Approve request
-        approve_res = self.client.post("/api/roles/approve-request", json={
-            "request_id": req_id,
-            "action": "approve",
-            "reviewer": "admin"
-        })
-        self.assertEqual(approve_res.status_code, 200)
-        appr_data = approve_res.get_json()
-        self.assertEqual(appr_data["status"], "success")
-        self.assertEqual(appr_data["request_status"], "approved")
-        self.assertEqual(appr_data["role"], "manager")
+        # Technician creates & transitions work order status
+        create_res = self.client.post(
+            "/api/work-orders",
+            headers={"Authorization": f"Bearer {tech_token}"},
+            json={"id": "9901", "asset": "AHU-03", "priority": "critical"},
+        )
+        self.assertEqual(create_res.status_code, 201)
+        self.assertEqual(create_res.get_json()["status"], "dispatched")
 
-        # Verify user is now provisioned in database
-        conn = app.get_db()
-        user_row = conn.execute("SELECT role, facility_id FROM users WHERE email = ?", (req_email,)).fetchone()
-        req_row = conn.execute("SELECT status FROM role_requests WHERE id = ?", (req_id,)).fetchone()
-        conn.close()
-        self.assertIsNotNone(user_row)
-        self.assertEqual(user_row["role"], "manager")
-        self.assertEqual(user_row["facility_id"], "FACILITY-02")
-        self.assertEqual(req_row["status"], "approved")
+        # Invalid status rejected
+        bad_status = self.client.put(
+            "/api/work-orders/9901",
+            headers={"Authorization": f"Bearer {tech_token}"},
+            json={"status": "deleted"},
+        )
+        self.assertEqual(bad_status.status_code, 400)
 
-    def test_reject_role_request(self):
-        """Backend authority can reject an unauthorized role request"""
-        req_email = "rejected.user@facility.org"
-        res = self.client.post("/api/roles/request-access", json={
-            "email": req_email,
-            "role": "auditor",
-            "facility_id": "FACILITY-01"
-        })
-        self.assertEqual(res.status_code, 201)
-        req_id = res.get_json()["request_id"]
+        upd_res = self.client.put(
+            "/api/work-orders/9901",
+            headers={"Authorization": f"Bearer {tech_token}"},
+            json={"status": "in_progress"},
+        )
+        self.assertEqual(upd_res.status_code, 200)
+        self.assertEqual(upd_res.get_json()["status"], "in_progress")
 
-        reject_res = self.client.post("/api/roles/approve-request", json={
-            "request_id": req_id,
-            "action": "reject",
-            "reviewer": "admin"
-        })
-        self.assertEqual(reject_res.status_code, 200)
-        self.assertEqual(reject_res.get_json()["status"], "success")
-        self.assertEqual(reject_res.get_json()["request_status"], "rejected")
+        # Auditor is strictly read-only
+        self.assertEqual(self.client.get("/api/work-orders", headers={"Authorization": f"Bearer {aud_token}"}).status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/work-orders", headers={"Authorization": f"Bearer {aud_token}"}, json={"asset": "AHU-03"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.put("/api/work-orders/9901", headers={"Authorization": f"Bearer {aud_token}"}, json={"status": "completed"}).status_code,
+            403,
+        )
 
-        # User should not have received the auditor role
-        conn = app.get_db()
-        user_row = conn.execute("SELECT role FROM users WHERE email = ?", (req_email,)).fetchone()
-        conn.close()
-        # Either no user row or role is not auditor
-        if user_row:
-            self.assertNotEqual(user_row["role"], "auditor")
+        # Facility-02 manager is isolated from Facility-01 work orders
+        fac2_list = self.client.get("/api/work-orders", headers={"Authorization": f"Bearer {fac2_mgr_token}"})
+        self.assertEqual(fac2_list.status_code, 200)
+        self.assertEqual(fac2_list.get_json(), [])
+        self.assertEqual(
+            self.client.put("/api/work-orders/9901", headers={"Authorization": f"Bearer {fac2_mgr_token}"}, json={"status": "completed"}).status_code,
+            404,
+        )
+
+        # Technician cannot clear dispatched WOs; Manager can
+        self.assertEqual(self.client.delete("/api/work-orders", headers={"Authorization": f"Bearer {tech_token}"}).status_code, 403)
+        self.assertEqual(self.client.delete("/api/work-orders", headers={"Authorization": f"Bearer {mgr_token}"}).status_code, 200)
+
+        # Shared alert acknowledgements
+        ack_post = self.client.post(
+            "/api/acknowledgements",
+            headers={"Authorization": f"Bearer {tech_token}"},
+            json={"alert_key": "ahu-03:bearing-outer-race"},
+        )
+        self.assertEqual(ack_post.status_code, 201)
+
+        self.assertEqual(
+            self.client.post(
+                "/api/acknowledgements",
+                headers={"Authorization": f"Bearer {aud_token}"},
+                json={"alert_key": "audit-forbidden"},
+            ).status_code,
+            403,
+        )
+
+        ack_list = self.client.get("/api/acknowledgements", headers={"Authorization": f"Bearer {aud_token}"})
+        self.assertEqual(ack_list.status_code, 200)
+        self.assertEqual([r["alert_key"] for r in ack_list.get_json()], ["ahu-03:bearing-outer-race"])
+
+        ack_del = self.client.delete(
+            "/api/acknowledgements/ahu-03:bearing-outer-race",
+            headers={"Authorization": f"Bearer {tech_token}"},
+        )
+        self.assertEqual(ack_del.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

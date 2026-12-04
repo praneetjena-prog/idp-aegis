@@ -69,48 +69,33 @@ def ensure_tables():
     """)
     conn.commit()
     deduplicate_users(conn)
-    sync_file_requests(conn)
     conn.close()
 
 
-def sync_file_requests(conn):
+def sync_supabase_profile(user_id, email, role, facility_id):
+    sb_url = (os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL") or "").strip()
+    sb_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if not sb_url or not sb_key:
+        return False
+
     try:
-        req_path = os.path.join(BACKEND_DIR, "..", "public", "role_requests.json")
-        if os.path.exists(req_path):
-            with open(req_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            for email, req in data.items():
-                if req.get("status") == "pending":
-                    clean_email = str(email).strip().lower()
-                    cursor = conn.execute(
-                        "SELECT id FROM role_requests WHERE lower(email) = ? AND status = 'pending'",
-                        (clean_email,)
-                    )
-                    existing = cursor.fetchone()
-                    req_role = str(req.get("requested_role") or "technician").strip()
-                    req_fac = str(req.get("facility_id") or "FACILITY-01").strip()
-                    req_time = req.get("created_at") or datetime.now().isoformat()
-                    if existing:
-                        conn.execute("""
-                            UPDATE role_requests
-                            SET requested_role = ?, facility_id = ?, created_at = ?
-                            WHERE id = ?
-                        """, (req_role, req_fac, req_time, existing["id"]))
-                    else:
-                        conn.execute("""
-                            INSERT INTO role_requests (user_id, email, name, requested_role, facility_id, status, created_at)
-                            VALUES (?, ?, ?, ?, ?, 'pending', ?)
-                        """, (
-                            str(req.get("user_id") or req.get("id") or clean_email),
-                            clean_email,
-                            str(req.get("name") or clean_email.split("@")[0]),
-                            req_role,
-                            req_fac,
-                            req_time
-                        ))
-            conn.commit()
-    except Exception:
-        pass
+        import urllib.request
+        now = datetime.now().isoformat()
+        filter_param = f"id=eq.{user_id}" if "@" not in str(user_id) else f"email=eq.{email}"
+        req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?{filter_param}"
+        headers = {
+            "apikey": sb_key,
+            "Authorization": f"Bearer {sb_key}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        }
+        body = json.dumps({"role": role, "facility_id": facility_id, "updated_at": now}).encode("utf-8")
+        req = urllib.request.Request(req_url, data=body, headers=headers, method="PATCH")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status in (200, 204)
+    except Exception as exc:
+        print(f"   [Supabase Sync Notice] Could not update Supabase: {exc}")
+        return False
 
 
 def deduplicate_users(conn):
@@ -220,38 +205,8 @@ def review_request(identifier, action="approve"):
     conn.commit()
     conn.close()
 
-    # Synchronize to public/assigned_roles.json
     if action == "approve":
-        try:
-            public_json_path = os.path.join(BACKEND_DIR, "..", "public", "assigned_roles.json")
-            roles_cache = {}
-            if os.path.exists(public_json_path):
-                with open(public_json_path, "r", encoding="utf-8") as f:
-                    roles_cache = json.load(f)
-            roles_cache[target_email] = {
-                "role": target_role,
-                "facility_id": facility_id,
-                "updated_at": now
-            }
-            with open(public_json_path, "w", encoding="utf-8") as f:
-                json.dump(roles_cache, f, indent=2)
-        except Exception:
-            pass
-
-    # Synchronize to public/role_requests.json
-    try:
-        req_path = os.path.join(BACKEND_DIR, "..", "public", "role_requests.json")
-        cache = {}
-        if os.path.exists(req_path):
-            with open(req_path, "r", encoding="utf-8") as f:
-                cache = json.load(f)
-        if target_email in cache:
-            cache[target_email]["status"] = status
-            cache[target_email]["reviewed_at"] = now
-        with open(req_path, "w", encoding="utf-8") as f:
-            json.dump(cache, f, indent=2)
-    except Exception:
-        pass
+        sync_supabase_profile(req["user_id"] or target_email, target_email, target_role, facility_id)
 
     return {
         "id": req["id"],
@@ -294,22 +249,7 @@ def assign_role_db(email, role, facility_id="FACILITY-01"):
     conn.commit()
     conn.close()
 
-    # Synchronize to public/assigned_roles.json for instant frontend reflection
-    try:
-        public_json_path = os.path.join(BACKEND_DIR, "..", "public", "assigned_roles.json")
-        roles_cache = {}
-        if os.path.exists(public_json_path):
-            with open(public_json_path, "r", encoding="utf-8") as f:
-                roles_cache = json.load(f)
-        roles_cache[email] = {
-            "role": role,
-            "facility_id": facility_id,
-            "updated_at": now
-        }
-        with open(public_json_path, "w", encoding="utf-8") as f:
-            json.dump(roles_cache, f, indent=2)
-    except Exception:
-        pass
+    sync_supabase_profile(user_id, email, role, facility_id)
 
     return {
         "email": email,

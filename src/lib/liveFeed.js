@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { apiFetch } from "@/lib/api";
 
 /** Metrics the ESP32 node reports, mapped to the console's short names. */
 export const METRIC_MAP = {
@@ -53,18 +54,16 @@ export function useLiveFeed(feedMode) {
   const [backendAnomalies, setBackendAnomalies] = useState([]);
   const [recordCount, setRecordCount] = useState(null);
 
-  // Poll local Flask backend (http://127.0.0.1:5000/api/latest or /api/latest)
+  // Poll authorized Flask backend when running locally or when VITE_BACKEND_URL is configured
   useEffect(() => {
     let active = true;
     const checkFlask = async () => {
       try {
-        const url =
-          window.location.port === "8080" ? "/api/latest" : "http://127.0.0.1:5000/api/latest";
-        const res = await fetch(url, {
+        const res = await apiFetch("/api/latest", {
           headers: { Accept: "application/json" },
-          signal: AbortSignal.timeout(1500),
+          timeoutMs: 1500,
         });
-        if (!res.ok) return;
+        if (!res || !res.ok) return;
         const data = await res.json();
         if (!active || !data || data.message || data.error) return;
 
@@ -80,6 +79,9 @@ export function useLiveFeed(feedMode) {
         if (data.flow != null) next.flow = { metric: "flow", value: data.flow, unit: "L/min" };
         if (data.light != null) next.light = { metric: "light", value: data.light, unit: "lux" };
         if (data.gas != null) next.gas = { metric: "gas", value: data.gas, unit: "ppm" };
+        if (data.crest_factor != null) next.crest_factor = { metric: "crest_factor", value: data.crest_factor, unit: "ratio" };
+        if (data.dominant_freq_hz != null) next.dominant_freq_hz = { metric: "dominant_freq_hz", value: data.dominant_freq_hz, unit: "Hz" };
+        if (data.bpfo_band_rms != null) next.bpfo_band_rms = { metric: "bpfo_band_rms", value: data.bpfo_band_rms, unit: "mm/s" };
 
         setReadings((prev) => ({ ...prev, ...next }));
         if (data.status) setBackendStatus(data.status);
@@ -168,6 +170,9 @@ export function useLiveFeed(feedMode) {
       flow: pick("flow", null),
       light: pick("light", null),
       gas: pick("gas", null),
+      crestFactor: pick("crest_factor", null),
+      dominantFreqHz: pick("dominant_freq_hz", null),
+      bpfoBandRms: pick("bpfo_band_rms", null),
     };
   }, [isLive, readings, demo]);
 

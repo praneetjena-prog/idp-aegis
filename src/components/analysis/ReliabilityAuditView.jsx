@@ -26,7 +26,7 @@ export const FACILITY_EQUIPMENT_AUDIT_DATA = [
     assetCode: 'AHU-03',
     name: 'Primary Supply Fan Unit',
     subsystem: 'HVAC Air Handlers',
-    standard: 'ISO 10816-3 Class II',
+    standard: 'ISO 20816-3 Group 2 (equiv. 10816-3)',
     metric: 'Vibration RMS Velocity',
     nominalLimit: '2.80 mm/s',
     criticalLimit: '7.10 mm/s',
@@ -120,6 +120,7 @@ export const FACILITY_EQUIPMENT_AUDIT_DATA = [
 
 export function ReliabilityAuditView({
   liveValues,
+  diagnostics = null,
   feedMode = 'fault',
   onExport,
   onSelectAsset
@@ -148,7 +149,7 @@ export function ReliabilityAuditView({
                 Reliability & Regulatory Compliance Audit
               </h1>
               <p className="font-mono text-[11px] text-[#8A8175]">
-                Facility Central Campus Unit 01 &bull; ISO 10816-3 Class II &bull; Statutory Audit Trail
+                Facility Central Campus Unit 01 &bull; ISO 20816-3 Group 2 (equiv. ISO 10816-3) &bull; Statutory Audit Trail
               </p>
             </div>
           </div>
@@ -178,9 +179,10 @@ export function ReliabilityAuditView({
         </div>
       </div>
 
-      {/* 2. Interactive ISO 10816-3 Compliance Card */}
+      {/* 2. Interactive ISO 20816-3 Compliance Card */}
       <AuditorComplianceCard 
         liveVibration={liveVib}
+        diagnostics={diagnostics}
         onExport={onExport}
       />
 
@@ -295,11 +297,11 @@ export function ReliabilityAuditView({
           <div className="flex items-center gap-2">
             <ShieldCheck size={16} className="text-[#2C6E9B]" />
             <span className="font-display text-[12px] uppercase font-bold text-[#1F2933] dark:text-[#FAF8F4]">
-              ISO 10816-3 Class II Standard
+              ISO 20816-3 Group 2 Standard
             </span>
           </div>
           <p className="font-sans text-[11px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed">
-            Applies to medium industrial rotating machines (15 kW to 300 kW) mounted on rigid foundations. Classifies vibration severity into four standardized zones (A to D) based on broadband RMS velocity.
+            Applies to medium industrial rotating machines (15 kW to 300 kW) mounted on rigid foundations (supersedes legacy ISO 10816-3 Class II). Classifies vibration severity into four standardized zones (A to D) based on broadband RMS velocity.
           </p>
         </Card>
 

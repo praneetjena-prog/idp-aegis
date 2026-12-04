@@ -37,3 +37,6 @@ __pycache__/
 *.py[cod]
 *.db
 backend/aegis.db
+backend/logs/
+
+supabase/.temp/

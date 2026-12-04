@@ -31,6 +31,7 @@ import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { DEFAULT_PARAMS } from '@/lib/facility';
 import { getDeviceCredentials } from '@/lib/devices.functions';
+import { buildApiUrl } from '@/lib/api';
 import { useAuth } from '../../context/AuthContext';
 
 const PRESETS = [
@@ -155,9 +156,17 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
     getDeviceCredentials().then(setDevice).catch(() => setDevice(null));
   }, [open, device]);
 
+  const cloudEndpoint = useMemo(() => {
+    const sbUrl = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_SUPABASE_URL : '';
+    if (sbUrl && !String(sbUrl).includes('YOUR_PROJECT_REF')) {
+      return `${String(sbUrl).replace(/\/+$/, '')}/functions/v1/ingest-telemetry`;
+    }
+    return 'Deploy supabase/functions/ingest-telemetry and set VITE_SUPABASE_URL';
+  }, []);
+
   const endpoint = useMemo(
-    () => (typeof window === 'undefined' ? '' : `${window.location.origin}/api/public/ingest`),
-    [],
+    () => buildApiUrl('/api/public/ingest') || cloudEndpoint,
+    [cloudEndpoint],
   );
 
   // Real-time validation checks
@@ -719,9 +728,13 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
                 <div className="font-mono text-[10px] uppercase tracking-wider font-bold text-[#8A8175]">
                   Gateway Endpoint & Credentials
                 </div>
-                <CopyRow label="Ingest API Endpoint" value={endpoint} />
-                <CopyRow label="Node Device ID" value={device?.deviceId ?? 'aegis-node-central-01'} />
-                <CopyRow label="Authorization Ingest Key" value={device?.ingestKey ?? 'aeg_live_sec_8921df'} />
+                <CopyRow label="Active Ingest Endpoint" value={endpoint} />
+                <CopyRow label="Cloud Edge Endpoint (Supabase)" value={cloudEndpoint} />
+                <CopyRow label="Node Device ID" value={device?.deviceId ?? 'aegis-node-01'} />
+                <CopyRow
+                  label="Authorization Ingest Key"
+                  value={device?.ingestKey ?? 'Restricted — Sign in as Manager with local backend or check AEGIS_INGEST_KEY'}
+                />
                 <CopyRow label="MQTT Broker URI" value="mqtts://broker.hivemq.com:8883/facility/unit01/telemetry" />
               </div>
 

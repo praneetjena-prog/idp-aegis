@@ -29,119 +29,10 @@ import { Card, CardHeader, CardTitle } from '../ui/Card';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { ASSET_REGISTRY } from '../asset/AssetQrModal';
+import { useAuth } from '../../context/AuthContext';
+import { INITIAL_PM_TASKS, useSharedCalendarEvents } from '../../lib/cmms';
 
-const STORAGE_PM_KEY = 'aegis-pm-schedule';
-
-export const INITIAL_PM_TASKS = [
-  {
-    id: 'pm-ahu03-urgent',
-    assetId: 'ahu-03',
-    assetCode: 'AHU-03',
-    title: 'Bearing Overhaul & Dynamic Alignment',
-    subsystem: 'HVAC Air Handlers',
-    type: 'predictive',
-    date: '2026-10-06',
-    startTime: '06:00',
-    endTime: '09:30',
-    tech: 'J. Rivera',
-    priority: 'critical',
-    location: 'East Wing • Roof Level 3',
-    status: 'scheduled',
-    windowReason: 'Slotted in off-peak morning window before tenant occupancy (7-day RUL target)',
-    parts: 'SKF 6205-2RS Bearings (x2), NLGI #2 Synthetic Grease, B-62 Belts',
-    sop: 'SOP-EL-03 (LOTO) & SOP-MECH-01 (Bearing Replacement)'
-  },
-  {
-    id: 'pm-pump02-routine',
-    assetId: 'cw-pump-02',
-    assetCode: 'CW-PUMP-02',
-    title: 'Duplex Strainer Cleanout & Seal Leak Audit',
-    subsystem: 'Hydraulic / Water Loops',
-    type: 'preventive',
-    date: '2026-10-08',
-    startTime: '13:00',
-    endTime: '15:00',
-    tech: 'A. Kumar',
-    priority: 'attention',
-    location: 'Basement Mechanical Penthouse B2',
-    status: 'scheduled',
-    windowReason: 'Bi-weekly hydraulic differential pressure inspection',
-    parts: 'Strainer O-Ring Gaskets, Polyurea #2 Grease',
-    sop: 'SOP-HY-02 (Hydraulic Circuit Isolation)'
-  },
-  {
-    id: 'pm-elec01-quarterly',
-    assetId: 'elec-01',
-    assetCode: 'SW-PANEL-01',
-    title: 'Main Busbar Thermal IR Scan & Feeder Torquing',
-    subsystem: 'Electrical Infrastructure',
-    type: 'preventive',
-    date: '2026-10-14',
-    startTime: '05:00',
-    endTime: '07:30',
-    tech: 'M. Singh',
-    priority: 'nominal',
-    location: 'Electrical Vault West',
-    status: 'scheduled',
-    windowReason: 'Quarterly thermographic audit & phase torque validation',
-    parts: 'FLIR Thermal Imager, Calibrated Torque Wrench (50 Nm)',
-    sop: 'SOP-NFPA-70E (Arc Flash Category 2)'
-  },
-  {
-    id: 'pm-vav4b-hunting',
-    assetId: 'vav-4b',
-    assetCode: 'VAV-BOX-4B',
-    title: 'Damper Actuator Stroke & Pitot Zeroing',
-    subsystem: 'HVAC Network',
-    type: 'optimization',
-    date: '2026-10-19',
-    startTime: '16:00',
-    endTime: '17:30',
-    tech: 'J. Rivera',
-    priority: 'info',
-    location: 'Building B • 4th Floor Ceiling Plen.',
-    status: 'scheduled',
-    windowReason: 'Correction of 20-80% actuator hunting oscillation',
-    parts: 'Belimo 24VAC Actuator Calibration Tool',
-    sop: 'SOP-VAV-CAL-04'
-  },
-  {
-    id: 'pm-chiller01-routine',
-    assetId: 'chiller-01',
-    assetCode: 'CHILLER-01',
-    title: 'Refrigerant Pressure Delta & Condenser Approach Audit',
-    subsystem: 'Chilled Water Plant',
-    type: 'preventive',
-    date: '2026-10-24',
-    startTime: '07:00',
-    endTime: '11:00',
-    tech: 'A. Kumar',
-    priority: 'nominal',
-    location: 'Central Plant Room A',
-    status: 'scheduled',
-    windowReason: 'Scheduled biannual centrifugal chiller efficiency check',
-    parts: 'R-134a Diagnostic Manifold, Synthetic Ester Oil Sample Kit',
-    sop: 'SOP-CH-01 (Chiller Plant SOP)'
-  },
-  {
-    id: 'pm-ahu02-done',
-    assetId: 'ahu-03',
-    assetCode: 'AHU-02',
-    title: 'Belt Replacement & Tension Verification',
-    subsystem: 'HVAC Air Handlers',
-    type: 'preventive',
-    date: '2026-09-28',
-    startTime: '09:00',
-    endTime: '11:00',
-    tech: 'M. Singh',
-    priority: 'nominal',
-    location: 'East Wing Roof Level 2',
-    status: 'completed',
-    windowReason: 'Routine PM successfully completed and audited',
-    parts: 'B-60 Match Belts',
-    sop: 'SOP-MECH-02'
-  }
-];
+export { INITIAL_PM_TASKS };
 
 export function generateIcsFile(task) {
   if (!task) return;
@@ -240,15 +131,8 @@ export const MaintenanceScheduler = ({
   onPrintFieldSheet,
   showToast
 }) => {
-  const [tasks, setTasks] = useState(() => {
-    if (typeof window === 'undefined') return INITIAL_PM_TASKS;
-    try {
-      const saved = window.localStorage.getItem(STORAGE_PM_KEY);
-      return saved ? JSON.parse(saved) : INITIAL_PM_TASKS;
-    } catch {
-      return INITIAL_PM_TASKS;
-    }
-  });
+  const { user, isSupabaseConfigured } = useAuth();
+  const { tasks, createTask, updateTask } = useSharedCalendarEvents({ user, isSupabaseConfigured });
 
   const [viewMode, setViewMode] = useState('calendar'); // 'calendar' | 'timeline' | 'roster'
   const [filterType, setFilterType] = useState('all'); // 'all' | 'predictive' | 'preventive' | 'completed'
@@ -270,30 +154,17 @@ export const MaintenanceScheduler = ({
   const [newTitle, setNewTitle] = useState('Quarterly Comprehensive PM');
   const [newPriority, setNewPriority] = useState('nominal');
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(STORAGE_PM_KEY, JSON.stringify(tasks));
-      } catch {
-        // storage quota fallback
-      }
+  const toggleTaskStatus = async (id) => {
+    const task = tasks.find(t => t.id === id);
+    if (!task) return;
+    const nextStatus = task.status === 'completed' ? 'scheduled' : 'completed';
+    await updateTask(id, { status: nextStatus });
+    if (showToast) {
+      showToast(`PM ${task.assetCode}: Status marked as ${nextStatus.toUpperCase()}`);
     }
-  }, [tasks]);
-
-  const toggleTaskStatus = (id) => {
-    setTasks(prev => prev.map(t => {
-      if (t.id === id) {
-        const nextStatus = t.status === 'completed' ? 'scheduled' : 'completed';
-        if (showToast) {
-          showToast(`PM ${t.assetCode}: Status marked as ${nextStatus.toUpperCase()}`);
-        }
-        return { ...t, status: nextStatus };
-      }
-      return t;
-    }));
   };
 
-  const handleAutoSlotAhu03 = () => {
+  const handleAutoSlotAhu03 = async () => {
     const existing = tasks.find(t => t.id === 'pm-ahu03-urgent');
     if (existing) {
       if (showToast) showToast('AHU-03 Bearing Overhaul is already auto-slotted for 2026-10-06 06:00');
@@ -317,11 +188,11 @@ export const MaintenanceScheduler = ({
       parts: 'SKF 6205-2RS Bearings (x2), NLGI #2 Grease, B-62 Belts',
       sop: 'SOP-EL-03 & SOP-MECH-01'
     };
-    setTasks(prev => [urgentTask, ...prev]);
+    await createTask(urgentTask);
     if (showToast) showToast('✓ Auto-slotted AHU-03 maintenance window for 2026-10-06 (06:00–09:30)');
   };
 
-  const handleAddNewTask = (e) => {
+  const handleAddNewTask = async (e) => {
     e.preventDefault();
     const asset = ASSET_REGISTRY[newAssetId] || ASSET_REGISTRY['ahu-03'];
     const newTask = {
@@ -342,7 +213,7 @@ export const MaintenanceScheduler = ({
       parts: `${asset.bearing || 'OEM Parts'}, ${asset.grease || 'Lubricants'}`,
       sop: 'Standard Facility PM Protocol'
     };
-    setTasks(prev => [newTask, ...prev]);
+    await createTask(newTask);
     setShowAddModal(false);
     if (showToast) {
       showToast(`✓ Scheduled PM for ${asset.code} on ${newDate} (${newStartTime})`);
@@ -368,23 +239,20 @@ export const MaintenanceScheduler = ({
     setRescheduleEndTime(task.endTime);
   };
 
-  const handleSaveReschedule = (e) => {
+  const handleSaveReschedule = async (e) => {
     e.preventDefault();
     if (!rescheduleTask) return;
-    setTasks(prev => prev.map(t => {
-      if (t.id === rescheduleTask.id) {
-        return {
-          ...t,
-          date: rescheduleDate || t.date,
-          startTime: rescheduleStartTime || t.startTime,
-          endTime: rescheduleEndTime || t.endTime,
-          windowReason: `Rescheduled to ${rescheduleDate} (${rescheduleStartTime}–${rescheduleEndTime})`
-        };
-      }
-      return t;
-    }));
+    const nextDate = rescheduleDate || rescheduleTask.date;
+    const nextStart = rescheduleStartTime || rescheduleTask.startTime;
+    const nextEnd = rescheduleEndTime || rescheduleTask.endTime;
+    await updateTask(rescheduleTask.id, {
+      date: nextDate,
+      startTime: nextStart,
+      endTime: nextEnd,
+      windowReason: `Rescheduled to ${nextDate} (${nextStart}–${nextEnd})`
+    });
     if (showToast) {
-      showToast(`✓ Rescheduled ${rescheduleTask.assetCode} PM to ${rescheduleDate} (${rescheduleStartTime})`);
+      showToast(`✓ Rescheduled ${rescheduleTask.assetCode} PM to ${nextDate} (${nextStart})`);
     }
     setRescheduleTask(null);
   };

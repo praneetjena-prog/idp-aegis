@@ -1,3 +1,5 @@
+SET search_path = public, extensions;
+
 -- Devices (ESP32 nodes). Ingest keys are never exposed to anon.
 CREATE TABLE public.devices (
   id text PRIMARY KEY,

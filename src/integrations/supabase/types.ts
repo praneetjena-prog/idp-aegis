@@ -8,6 +8,27 @@ export type Database = {
   };
   public: {
     Tables: {
+      alert_acknowledgements: {
+        Row: {
+          acknowledged_at: string;
+          acknowledged_by: string | null;
+          alert_key: string;
+          facility_id: string;
+        };
+        Insert: {
+          acknowledged_at?: string;
+          acknowledged_by?: string | null;
+          alert_key: string;
+          facility_id?: string;
+        };
+        Update: {
+          acknowledged_at?: string;
+          acknowledged_by?: string | null;
+          alert_key?: string;
+          facility_id?: string;
+        };
+        Relationships: [];
+      };
       devices: {
         Row: {
           created_at: string;
@@ -47,6 +68,72 @@ export type Database = {
           id?: string;
           params?: Json;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      maintenance_events: {
+        Row: {
+          asset_code: string;
+          asset_id: string;
+          created_at: string;
+          date: string;
+          end_time: string;
+          facility_id: string;
+          id: string;
+          location: string | null;
+          parts: string | null;
+          priority: string;
+          sop: string | null;
+          start_time: string;
+          status: string;
+          subsystem: string | null;
+          task_type: string;
+          technician: string | null;
+          title: string;
+          updated_at: string;
+          window_reason: string | null;
+        };
+        Insert: {
+          asset_code: string;
+          asset_id: string;
+          created_at?: string;
+          date: string;
+          end_time: string;
+          facility_id?: string;
+          id: string;
+          location?: string | null;
+          parts?: string | null;
+          priority?: string;
+          sop?: string | null;
+          start_time: string;
+          status?: string;
+          subsystem?: string | null;
+          task_type?: string;
+          technician?: string | null;
+          title: string;
+          updated_at?: string;
+          window_reason?: string | null;
+        };
+        Update: {
+          asset_code?: string;
+          asset_id?: string;
+          created_at?: string;
+          date?: string;
+          end_time?: string;
+          facility_id?: string;
+          id?: string;
+          location?: string | null;
+          parts?: string | null;
+          priority?: string;
+          sop?: string | null;
+          start_time?: string;
+          status?: string;
+          subsystem?: string | null;
+          task_type?: string;
+          technician?: string | null;
+          title?: string;
+          updated_at?: string;
+          window_reason?: string | null;
         };
         Relationships: [];
       };
@@ -124,6 +211,45 @@ export type Database = {
           },
         ];
       };
+      work_orders: {
+        Row: {
+          asset: string;
+          assigned_to: string | null;
+          created_at: string;
+          created_by: string | null;
+          diagnosis: string | null;
+          facility_id: string;
+          id: string;
+          priority: string;
+          status: string;
+          updated_at: string;
+        };
+        Insert: {
+          asset: string;
+          assigned_to?: string | null;
+          created_at?: string;
+          created_by?: string | null;
+          diagnosis?: string | null;
+          facility_id?: string;
+          id: string;
+          priority?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Update: {
+          asset?: string;
+          assigned_to?: string | null;
+          created_at?: string;
+          created_by?: string | null;
+          diagnosis?: string | null;
+          facility_id?: string;
+          id?: string;
+          priority?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -173,7 +299,8 @@ export type Tables<
 
 export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
-    keyof DefaultSchema["Tables"] | { schema: keyof DatabaseWithoutInternals },
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
   TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
@@ -197,7 +324,8 @@ export type TablesInsert<
 
 export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
-    keyof DefaultSchema["Tables"] | { schema: keyof DatabaseWithoutInternals },
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
   TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
@@ -221,7 +349,8 @@ export type TablesUpdate<
 
 export type Enums<
   DefaultSchemaEnumNameOrOptions extends
-    keyof DefaultSchema["Enums"] | { schema: keyof DatabaseWithoutInternals },
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
   EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }
@@ -237,7 +366,8 @@ export type Enums<
 
 export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
-    keyof DefaultSchema["CompositeTypes"] | { schema: keyof DatabaseWithoutInternals },
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
   CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals;
   }

@@ -43,6 +43,8 @@ import { AssetQrModal } from './components/asset/AssetQrModal';
 import { useFacilityParams } from './lib/facility';
 import { useLiveFeed } from './lib/liveFeed';
 import { isSoundEnabled, setSoundEnabled, playDispatchChime, playAlertChime } from './lib/sound';
+import { useSharedWorkOrders, useSharedAcknowledgements } from './lib/cmms';
+import { useDiagnostics } from './lib/diagnostics';
 
 import { SideRail } from './components/layout/SideRail';
 import { TopHeader } from './components/layout/TopHeader';
@@ -83,9 +85,6 @@ const VALID_TABS = [
   'asset',
   'platform'
 ];
-const STORAGE_WORK_ORDERS = 'aegis-work-orders';
-const STORAGE_ACKNOWLEDGED = 'aegis-acknowledged-alerts';
-
 function parseHash() {
   if (typeof window === 'undefined' || !window.location.hash) {
     return { tab: 'home', assetId: 'ahu-03' };
@@ -112,26 +111,6 @@ function parseHash() {
     return { tab: tabName, assetId: 'ahu-03' };
   }
   return { tab: 'home', assetId: 'ahu-03' };
-}
-
-function getInitialWorkOrders() {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_WORK_ORDERS);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function getInitialAcknowledged() {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(STORAGE_ACKNOWLEDGED);
-    return raw ? new Set(JSON.parse(raw)) : new Set();
-  } catch {
-    return new Set();
-  }
 }
 
 export default function App() {
@@ -429,11 +408,18 @@ function OperationalCockpit({
   toast
 }) {
   const { roleConfig } = useAuth();
+  const { user, isSupabaseConfigured } = useAuth();
   const [range, setRange] = useState('24H');
   const [feedMode, setFeedMode] = useState('fault');
   const [activeSubsystem, setActiveSubsystem] = useState(null);
-  const [workOrders, setWorkOrders] = useState(getInitialWorkOrders);
-  const [acknowledged, setAcknowledged] = useState(getInitialAcknowledged);
+  const {
+    workOrders,
+    syncSource: workOrderSyncSource,
+    createWorkOrder,
+    updateWorkOrderStatus,
+    clearDispatchedWorkOrders,
+  } = useSharedWorkOrders({ user, isSupabaseConfigured });
+  const { acknowledged, toggleAcknowledge } = useSharedAcknowledgements({ user, isSupabaseConfigured });
   const [searchQuery, setSearchQuery] = useState('');
   const [showFieldSheet, setShowFieldSheet] = useState(false);
   const [telemetryFilter, setTelemetryFilter] = useState('all');
@@ -454,24 +440,6 @@ function OperationalCockpit({
 
   const { params, setParams, save: saveParams, saving } = useFacilityParams();
 
-  // Persist work orders across sessions
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_WORK_ORDERS, JSON.stringify(workOrders));
-    } catch (e) {
-      console.error('Failed to persist work orders', e);
-    }
-  }, [workOrders]);
-
-  // Persist acknowledged alerts across sessions
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_ACKNOWLEDGED, JSON.stringify(Array.from(acknowledged)));
-    } catch (e) {
-      console.error('Failed to persist acknowledged alerts', e);
-    }
-  }, [acknowledged]);
-
   // Live telemetry feed: only active in OperationalCockpit for authorized facility users
   const { 
     values: liveValues, 
@@ -485,6 +453,7 @@ function OperationalCockpit({
   const effectiveFeedMode = isLive && backendStatus
     ? (backendStatus === 'Alert' || backendStatus === 'Warning' ? 'fault' : 'normal')
     : feedMode;
+  const diagnostics = useDiagnostics({ mode: effectiveFeedMode, params, liveValues, isLive });
 
   const overviewRef = useRef(null);
   const telemetryRef = useRef(null);
@@ -503,38 +472,32 @@ function OperationalCockpit({
     }
   };
 
-  const handleCreateWorkOrder = (asset, id) => {
+  const handleCreateWorkOrder = async (asset, id) => {
     if (workOrders.find(w => w.id === id)) {
       showToast(`Work Order #${id} already dispatched`);
       return;
     }
-    const wo = {
-      id,
-      asset,
-      created: new Date().toISOString(),
-      status: 'dispatched',
-      priority: id === '8821' ? 'critical' : 'advisory',
-      diagnosis: asset === 'AHU-03' ? 'Bearing Degradation (Outer Race) 91%' : 'Strainer clogging 84%'
-    };
-    setWorkOrders(prev => [wo, ...prev]);
+    await createWorkOrder(asset, id);
     playDispatchChime();
     showToast(`Work Order #${id} created for ${asset} • Shift lead notified`);
   };
 
-  const handleClearWorkOrders = () => {
-    setWorkOrders([]);
+  const handleUpdateWorkOrderStatus = async (woId, nextStatus) => {
+    await updateWorkOrderStatus(woId, nextStatus);
+    playDispatchChime();
+    showToast(`Work Order #${woId} marked ${nextStatus.replace('_', ' ')}`);
+  };
+
+  const handleClearWorkOrders = async () => {
+    await clearDispatchedWorkOrders();
     playDispatchChime();
     showToast('Dispatched work orders cleared');
   };
 
-  const handleAcknowledge = (key) => {
-    setAcknowledged(prev => {
-      const n = new Set(prev);
-      if (n.has(key)) n.delete(key); else n.add(key);
-      return n;
-    });
+  const handleAcknowledge = async (key) => {
+    const isNowAck = await toggleAcknowledge(key);
     playDispatchChime();
-    showToast(acknowledged.has(key) ? 'Unacknowledged' : 'Acknowledged • Logged to shift • Audit trail updated');
+    showToast(isNowAck ? 'Acknowledged • Logged to shift • Audit trail updated' : 'Unacknowledged');
   };
 
   useEffect(() => {
@@ -772,13 +735,15 @@ function OperationalCockpit({
 
                 <div className="grid lg:grid-cols-12 gap-4 items-start">
                   <div className="lg:col-span-5">
-                    <FailureForecast mode={effectiveFeedMode} />
+                    <FailureForecast mode={effectiveFeedMode} diagnostics={diagnostics} />
                   </div>
                   <div className="lg:col-span-7">
                     <WorkOrderHistory 
                       workOrders={workOrders} 
                       onExport={handleExport} 
                       onClear={handleClearWorkOrders} 
+                      onUpdateStatus={handleUpdateWorkOrderStatus}
+                      syncSource={workOrderSyncSource}
                       onOpenCalendar={() => setTab('calendar')} 
                     />
                   </div>
@@ -959,8 +924,8 @@ function OperationalCockpit({
                             <TelemetryChart mode={feedMode} range="24H" />
                           </div>
                           <div className="space-y-4">
-                            <FailureForecast mode={feedMode} />
-                            <CorrelationChart mode={feedMode} />
+                            <FailureForecast mode={effectiveFeedMode} diagnostics={diagnostics} />
+                            <CorrelationChart mode={effectiveFeedMode} diagnostics={diagnostics} />
                           </div>
                         </div>
                       </Card>
@@ -1081,6 +1046,7 @@ function OperationalCockpit({
             <AlertsTriageView
               feedMode={effectiveFeedMode}
               liveValues={liveValues}
+              diagnostics={diagnostics}
               range={range}
               setRange={setRange}
               workOrders={workOrders}
@@ -1127,6 +1093,7 @@ function OperationalCockpit({
           {(tab === 'audit' || tab === 'compliance') && (
             <ReliabilityAuditView
               liveValues={liveValues}
+              diagnostics={diagnostics}
               feedMode={effectiveFeedMode}
               onExport={handleExport}
               onSelectAsset={handleSelectAsset}

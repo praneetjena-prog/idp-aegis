@@ -33,9 +33,10 @@ import { Card, CardHeader, CardTitle } from '../ui/Card';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { ASSET_REGISTRY } from '../asset/AssetQrModal';
-import { INITIAL_PM_TASKS, generateIcsFile, getGoogleCalendarUrl, exportScheduleCsv } from './MaintenanceScheduler';
-
-const STORAGE_PM_KEY = 'aegis-pm-schedule';
+import { generateIcsFile, getGoogleCalendarUrl, exportScheduleCsv } from './MaintenanceScheduler';
+import { useAuth } from '../../context/AuthContext';
+import { useSharedCalendarEvents } from '@/lib/cmms';
+import { apiFetch, buildApiUrl } from '@/lib/api';
 
 export function MaintenanceCalendarPage({
   feedMode = 'fault',
@@ -44,19 +45,14 @@ export function MaintenanceCalendarPage({
   showToast,
   canManageSchedules = true
 }) {
-  const [tasks, setTasks] = useState(() => {
-    if (typeof window === 'undefined') return INITIAL_PM_TASKS;
-    try {
-      const saved = window.localStorage.getItem(STORAGE_PM_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-      return INITIAL_PM_TASKS;
-    } catch {
-      return INITIAL_PM_TASKS;
-    }
-  });
+  const { user, isSupabaseConfigured } = useAuth();
+  const {
+    tasks,
+    syncSource: calendarSyncSource,
+    refreshEvents,
+    createTask,
+    updateTask,
+  } = useSharedCalendarEvents({ user, isSupabaseConfigured });
 
   // Calendar View & Filter Controls
   const [viewMode, setViewMode] = useState('month'); // 'month' | 'week' | 'day' | 'agenda'
@@ -96,24 +92,13 @@ export function MaintenanceCalendarPage({
   });
   const [loadingSync, setLoadingSync] = useState(false);
 
-  // Persist tasks in localStorage
-  useEffect(() => {
-    if (typeof window !== 'undefined' && Array.isArray(tasks)) {
-      try {
-        window.localStorage.setItem(STORAGE_PM_KEY, JSON.stringify(tasks));
-      } catch {
-        // storage quota fallback
-      }
-    }
-  }, [tasks]);
-
-  // Fetch integration status from backend if available
+  // Fetch integration status from authenticated backend if available
   useEffect(() => {
     let isMounted = true;
     const fetchStatus = async () => {
       try {
-        const res = await fetch('/api/calendar/status');
-        if (res.ok) {
+        const res = await apiFetch('/api/calendar/status');
+        if (res?.ok) {
           const data = await res.json();
           if (isMounted && data && typeof data === 'object') {
             setIntegrationStatus(prev => ({
@@ -199,22 +184,19 @@ export function MaintenanceCalendarPage({
   };
 
   // Toggle complete / scheduled
-  const handleToggleStatus = (taskId) => {
-    setTasks(prev => prev.map(t => {
-      if (t.id === taskId) {
-        const next = t.status === 'completed' ? 'scheduled' : 'completed';
-        if (showToast) showToast(`PM ${t.assetCode}: Status set to ${next.toUpperCase()}`);
-        return { ...t, status: next };
-      }
-      return t;
-    }));
+  const handleToggleStatus = async (taskId) => {
+    const target = tasks.find(t => t.id === taskId);
+    if (!target) return;
+    const nextStatus = target.status === 'completed' ? 'scheduled' : 'completed';
+    await updateTask(taskId, { status: nextStatus });
+    if (showToast) showToast(`PM ${target.assetCode}: Status set to ${nextStatus.toUpperCase()}`);
     if (selectedTask && selectedTask.id === taskId) {
-      setSelectedTask(prev => ({ ...prev, status: prev.status === 'completed' ? 'scheduled' : 'completed' }));
+      setSelectedTask(prev => ({ ...prev, status: nextStatus }));
     }
   };
 
   // Create new task
-  const handleCreateTask = (e) => {
+  const handleCreateTask = async (e) => {
     e.preventDefault();
     const assetMeta = ASSET_REGISTRY[newAssetId] || { name: 'Machine', location: 'Campus', subsystem: 'General' };
     const newTask = {
@@ -236,49 +218,40 @@ export function MaintenanceCalendarPage({
       sop: newSOP
     };
 
-    setTasks(prev => [newTask, ...prev]);
+    await createTask(newTask);
     setShowScheduleModal(false);
-    if (showToast) showToast(`Created PM for ${newTask.assetCode} on ${newTask.date}`);
-
-    // Try posting to backend
-    fetch('/api/calendar/events', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newTask)
-    }).catch(() => {});
+    if (showToast) showToast(`Created PM for ${newTask.assetCode} on ${newTask.date} • Synced`);
   };
 
   // Reschedule existing task
-  const handleSaveReschedule = () => {
+  const handleSaveReschedule = async () => {
     if (!selectedTask || !rescheduleDate) return;
-    setTasks(prev => prev.map(t => {
-      if (t.id === selectedTask.id) {
-        return {
-          ...t,
-          date: rescheduleDate,
-          startTime: rescheduleStartTime || t.startTime,
-          endTime: rescheduleEndTime || t.endTime,
-          status: 'scheduled'
-        };
-      }
-      return t;
-    }));
+    await updateTask(selectedTask.id, {
+      date: rescheduleDate,
+      startTime: rescheduleStartTime || selectedTask.startTime,
+      endTime: rescheduleEndTime || selectedTask.endTime,
+      status: 'scheduled'
+    });
 
-    if (showToast) showToast(`Rescheduled ${selectedTask.assetCode} to ${rescheduleDate}`);
+    if (showToast) showToast(`Rescheduled ${selectedTask.assetCode} to ${rescheduleDate} • Synced`);
     setSelectedTask(null);
   };
 
   // Google OAuth connect flow
   const handleConnectGoogle = async () => {
     try {
-      const res = await fetch('/api/calendar/google/auth-url');
+      const res = await apiFetch('/api/calendar/google/auth-url');
+      if (!res) {
+        if (showToast) showToast('Calendar OAuth requires a configured backend server.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.auth_url) {
         window.location.href = data.auth_url;
       } else {
-        if (showToast) showToast(`Google OAuth: ${data.message || 'Configuration required (set GOOGLE_CLIENT_ID)'}`);
+        if (showToast) showToast(`Google OAuth: ${data.message || data.error || 'Configuration required (set GOOGLE_CLIENT_ID)'}`);
       }
-    } catch (e) {
+    } catch {
       if (showToast) showToast('Backend offline or Google OAuth not configured.');
     }
   };
@@ -286,14 +259,18 @@ export function MaintenanceCalendarPage({
   // Microsoft OAuth connect flow
   const handleConnectMicrosoft = async () => {
     try {
-      const res = await fetch('/api/calendar/microsoft/auth-url');
+      const res = await apiFetch('/api/calendar/microsoft/auth-url');
+      if (!res) {
+        if (showToast) showToast('Calendar OAuth requires a configured backend server.');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.auth_url) {
         window.location.href = data.auth_url;
       } else {
-        if (showToast) showToast(`Microsoft OAuth: ${data.message || 'Configuration required (set MICROSOFT_CLIENT_ID)'}`);
+        if (showToast) showToast(`Microsoft OAuth: ${data.message || data.error || 'Configuration required (set MICROSOFT_CLIENT_ID)'}`);
       }
-    } catch (e) {
+    } catch {
       if (showToast) showToast('Backend offline or Microsoft OAuth not configured.');
     }
   };
@@ -302,7 +279,11 @@ export function MaintenanceCalendarPage({
   const handleSyncGoogle = async () => {
     setLoadingSync(true);
     try {
-      const res = await fetch('/api/calendar/google/sync', { method: 'POST' });
+      const res = await apiFetch('/api/calendar/google/sync', { method: 'POST' });
+      if (!res) {
+        if (showToast) showToast('Sync failed: backend endpoint unavailable');
+        return;
+      }
       const data = await res.json();
       if (res.ok) {
         if (showToast) showToast(data.message || 'Synchronized events to Google Calendar');
@@ -327,19 +308,24 @@ export function MaintenanceCalendarPage({
       if (typeof content !== 'string') return;
 
       try {
-        const res = await fetch('/api/calendar/ics/import', {
+        const res = await apiFetch('/api/calendar/ics/import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ content })
         });
+        if (!res) {
+          if (showToast) showToast('ICS import requires an active backend API.');
+          return;
+        }
         const data = await res.json();
         if (res.ok) {
+          await refreshEvents();
           if (showToast) showToast(`Imported ${data.imported_count} tasks (${data.duplicate_count} duplicates skipped)`);
         } else {
           if (showToast) showToast(`Import error: ${data.error}`);
         }
       } catch {
-        if (showToast) showToast('iCalendar imported into local session');
+        if (showToast) showToast('ICS import failed: backend unavailable');
       }
     };
     reader.readAsText(file);
@@ -360,6 +346,9 @@ export function MaintenanceCalendarPage({
                   Maintenance Calendar
                 </h1>
                 <Badge variant="neutral">Shift 1 Active</Badge>
+                <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[#FAF8F4] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] text-[#8A8175] uppercase">
+                  {calendarSyncSource === 'supabase' ? 'Cloud Synced' : calendarSyncSource === 'backend' ? 'Backend DB' : 'Offline Cache'}
+                </span>
               </div>
               <p className="font-mono text-[11px] text-[#8A8175] mt-0.5">
                 AI Off-Peak Slotting &bull; Predictive Overhauls &bull; External Calendar Synchronization
@@ -981,16 +970,19 @@ export function MaintenanceCalendarPage({
                   <input
                     type="text"
                     readOnly
-                    value={`${typeof window !== 'undefined' ? window.location.origin : ''}/api/calendar/feed.ics`}
+                    value={buildApiUrl('/api/calendar/feed.ics') || 'Configure VITE_BACKEND_URL for live ICS feed'}
                     className="px-2 py-1 text-[10px] rounded border border-[#D2C9BA] dark:border-[#2C3847] bg-white dark:bg-[#1A222B] text-[#554D42] dark:text-[#C5BCAD] flex-1 font-mono"
                   />
                   <Button
                     variant="outline"
                     size="xs"
                     onClick={() => {
-                      if (typeof window !== 'undefined') {
-                        navigator.clipboard.writeText(`${window.location.origin}/api/calendar/feed.ics`);
+                      const feedUrl = buildApiUrl('/api/calendar/feed.ics');
+                      if (feedUrl && typeof window !== 'undefined') {
+                        navigator.clipboard.writeText(feedUrl);
                         if (showToast) showToast('Copied iCalendar feed URL to clipboard');
+                      } else if (showToast) {
+                        showToast('Set VITE_BACKEND_URL to enable external ICS subscription feed.');
                       }
                     }}
                   >

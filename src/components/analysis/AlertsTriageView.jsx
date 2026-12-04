@@ -25,6 +25,7 @@ import { Button } from '../ui/Button';
 export function AlertsTriageView({
   feedMode = 'fault',
   liveValues,
+  diagnostics = null,
   range = '24H',
   setRange,
   workOrders,
@@ -108,7 +109,7 @@ export function AlertsTriageView({
       {subView === 'queue' && (
         <div className="space-y-6 animate-in fade-in">
           {/* Root Cause Inspector */}
-          <RootCauseInspector mode={feedMode} />
+          <RootCauseInspector mode={feedMode} liveValues={liveValues} diagnostics={diagnostics} />
 
           {/* Active Triage Queue Component */}
           <div className="space-y-3">
@@ -187,7 +188,7 @@ export function AlertsTriageView({
               <div>
                 <CardTitle>Cross-Sensor Scatter Correlation • Vibration vs Motor Current</CardTitle>
                 <p className="font-mono text-[10px] text-[#8A8175] mt-0.5">
-                  Pearson r = 0.89 • High positive correlation validates mechanical bearing friction vs electrical load surge
+                  Pearson r = {diagnostics?.correlation?.pearsonR ?? (isFault ? '0.89' : '0.12')} • Correlates mechanical bearing friction vs electrical load surge
                 </p>
               </div>
               <Badge variant={isFault ? 'critical' : 'nominal'}>
@@ -196,7 +197,7 @@ export function AlertsTriageView({
             </CardHeader>
 
             <div className="p-4">
-              <CorrelationChart mode={feedMode} />
+              <CorrelationChart mode={feedMode} diagnostics={diagnostics} />
             </div>
           </Card>
         </div>

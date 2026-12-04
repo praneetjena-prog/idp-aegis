@@ -1,7 +1,12 @@
 import os
+import csv
+import re
 import sqlite3
 import base64
+import hmac
 import json
+import secrets
+import threading
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -10,11 +15,21 @@ from datetime import datetime, timezone
 from flask import Flask, request, jsonify, Response, redirect
 from flask_cors import CORS
 
+from security import (
+    verify_jwt_token,
+    is_valid_admin_secret,
+    sign_oauth_state,
+    verify_oauth_state,
+)
+from analytics import (
+    analyze_vibration_waveform,
+    classify_iso_20816_3,
+    compute_diagnostics,
+)
+
 app = Flask(__name__)
 
 # Enable Cross-Origin Resource Sharing (CORS) for all routes
-# This allows the React frontend (running on localhost:8080 or other ports)
-# and external clients (like Wokwi via ngrok) to communicate without browser blocks.
 CORS(app, resources={r"/*": {"origins": "*"}})
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,8 +41,10 @@ DATABASE = os.path.join(BACKEND_DIR, "aegis.db")
 # ====================================================================
 
 def get_db():
-    conn = sqlite3.connect(DATABASE)
+    conn = sqlite3.connect(DATABASE, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
@@ -36,6 +53,8 @@ def init_db():
     conn.execute("""
         CREATE TABLE IF NOT EXISTS sensor_data (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT DEFAULT 'aegis-node-01',
+            asset_id TEXT DEFAULT 'AHU-03',
             temperature REAL,
             humidity REAL,
             vibration REAL,
@@ -43,8 +62,22 @@ def init_db():
             flow REAL,
             light INTEGER,
             gas INTEGER,
+            crest_factor REAL,
+            dominant_freq_hz REAL,
+            bpfo_band_rms REAL,
+            anomaly_score REAL,
             status TEXT,
             timestamp TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS devices (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            ingest_key TEXT NOT NULL,
+            facility_id TEXT DEFAULT 'FACILITY-01',
+            last_seen_at TEXT,
+            created_at TEXT
         )
     """)
     conn.execute("""
@@ -72,6 +105,29 @@ def init_db():
             created_at TEXT,
             reviewed_at TEXT,
             reviewed_by TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS work_orders (
+            id TEXT PRIMARY KEY,
+            asset TEXT NOT NULL,
+            diagnosis TEXT,
+            priority TEXT DEFAULT 'advisory',
+            status TEXT DEFAULT 'dispatched',
+            assigned_to TEXT DEFAULT 'J. Rivera',
+            facility_id TEXT DEFAULT 'FACILITY-01',
+            created_by TEXT,
+            created_at TEXT,
+            updated_at TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS alert_acknowledgements (
+            alert_key TEXT NOT NULL,
+            facility_id TEXT NOT NULL DEFAULT 'FACILITY-01',
+            acknowledged_by TEXT,
+            acknowledged_at TEXT,
+            PRIMARY KEY (alert_key, facility_id)
         )
     """)
 
@@ -131,20 +187,60 @@ def init_db():
         )
     """)
 
-    # Ensure facility_id column exists if table was created by earlier schema
+    # Ensure newer columns exist on migrated tables
     cursor = conn.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cursor.fetchall()]
     if "facility_id" not in columns:
         conn.execute("ALTER TABLE users ADD COLUMN facility_id TEXT")
+
+    sd_cols = [row[1] for row in conn.execute("PRAGMA table_info(sensor_data)").fetchall()]
+    for col_name, col_def in [
+        ("device_id", "TEXT DEFAULT 'aegis-node-01'"),
+        ("asset_id", "TEXT DEFAULT 'AHU-03'"),
+        ("crest_factor", "REAL"),
+        ("dominant_freq_hz", "REAL"),
+        ("bpfo_band_rms", "REAL"),
+        ("anomaly_score", "REAL"),
+    ]:
+        if col_name not in sd_cols:
+            conn.execute(f"ALTER TABLE sensor_data ADD COLUMN {col_name} {col_def}")
+
+    # Provision default ESP32 hardware node if missing
+    dev_cnt = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
+    if dev_cnt == 0:
+        default_key = (os.environ.get("AEGIS_INGEST_KEY") or "").strip() or secrets.token_hex(24)
+        conn.execute(
+            """
+            INSERT INTO devices (id, label, ingest_key, facility_id, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("aegis-node-01", "Aegis Node 01 (ESP32 DevKit)", default_key, "FACILITY-01", datetime.now().isoformat()),
+        )
+
+    # Seed baseline historical work orders if table is empty
+    wo_cnt = conn.execute("SELECT COUNT(*) FROM work_orders").fetchone()[0]
+    if wo_cnt == 0:
+        seed_wos = [
+            ("8818", "AHU-02", "Belt tension adjustment", "nominal", "completed", "M. Singh", "FACILITY-01", "system", "2026-09-08T09:00:00", "2026-09-08T11:00:00"),
+            ("8819", "ELEC-E3", "Phase imbalance correction L2", "attention", "completed", "J. Rivera", "FACILITY-01", "system", "2026-09-09T11:30:00", "2026-09-09T14:00:00"),
+            ("8820", "CW-P01", "Seal replacement", "attention", "in_progress", "A. Kumar", "FACILITY-01", "system", "2026-09-11T08:15:00", "2026-09-11T08:15:00"),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO work_orders (id, asset, diagnosis, priority, status, assigned_to, facility_id, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            seed_wos,
+        )
 
     # Seed initial baseline telemetry record if database is empty
     cursor = conn.execute("SELECT COUNT(*) FROM sensor_data")
     if cursor.fetchone()[0] == 0:
         conn.execute("""
             INSERT INTO sensor_data 
-            (temperature, humidity, vibration, current, flow, light, gas, status, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (38.5, 58.0, 1.45, 13.6, 85.0, 420, 110, "Normal", datetime.now().isoformat()))
+            (device_id, asset_id, temperature, humidity, vibration, current, flow, light, gas, status, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, ("aegis-node-01", "AHU-03", 38.5, 58.0, 1.45, 13.6, 85.0, 420, 110, "Normal", datetime.now().isoformat()))
 
     # Seed initial baseline maintenance events if table is empty
     cursor = conn.execute("SELECT COUNT(*) FROM maintenance_events")
@@ -217,48 +313,7 @@ def init_db():
 
     # Deduplicate accounts and enforce uniqueness per email
     deduplicate_users(conn)
-    sync_file_requests(conn)
     conn.close()
-
-
-def sync_file_requests(conn):
-    try:
-        req_path = os.path.join(BACKEND_DIR, "..", "public", "role_requests.json")
-        if os.path.exists(req_path):
-            with open(req_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            for email, req in data.items():
-                if req.get("status") == "pending":
-                    clean_email = str(email).strip().lower()
-                    cursor = conn.execute(
-                        "SELECT id FROM role_requests WHERE lower(email) = ? AND status = 'pending'",
-                        (clean_email,)
-                    )
-                    existing = cursor.fetchone()
-                    req_role = str(req.get("requested_role") or "technician").strip()
-                    req_fac = str(req.get("facility_id") or "FACILITY-01").strip()
-                    req_time = req.get("created_at") or datetime.now().isoformat()
-                    if existing:
-                        conn.execute("""
-                            UPDATE role_requests
-                            SET requested_role = ?, facility_id = ?, created_at = ?
-                            WHERE id = ?
-                        """, (req_role, req_fac, req_time, existing["id"]))
-                    else:
-                        conn.execute("""
-                            INSERT INTO role_requests (user_id, email, name, requested_role, facility_id, status, created_at)
-                            VALUES (?, ?, ?, ?, ?, 'pending', ?)
-                        """, (
-                            str(req.get("user_id") or req.get("id") or clean_email),
-                            clean_email,
-                            str(req.get("name") or clean_email.split("@")[0]),
-                            req_role,
-                            req_fac,
-                            req_time
-                        ))
-            conn.commit()
-    except Exception:
-        pass
 
 
 def deduplicate_users(conn):
@@ -316,45 +371,155 @@ ALLOWED_FACILITY_ROLES = {"technician", "manager", "auditor"}
 
 def verify_request_auth():
     """
-    Extracts and validates identity claims from the Authorization header.
-    Resolves role and facility_id strictly from the trusted database records,
-    never relying on client request bodies or URL parameters.
+    Cryptographically validates JWT bearer tokens from the Authorization header.
+    Resolves role and facility_id strictly from trusted database records,
+    failing closed on missing, expired, malformed, or forged tokens.
     """
     auth_header = request.headers.get("Authorization", "").strip()
-    if not auth_header:
-        return {"authenticated": False, "role": None, "facility_id": None}
+    if not auth_header.startswith("Bearer "):
+        return {"authenticated": False, "role": None, "facility_id": None, "email": None}
 
-    if auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
-        try:
-            parts = token.split(".")
-            if len(parts) >= 2:
-                payload = parts[1]
-                padded = payload + "=" * (-len(payload) % 4)
-                claims = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-                uid = str(claims.get("sub") or claims.get("id") or "")
-                if uid:
-                    conn = get_db()
-                    cursor = conn.execute("SELECT role, facility_id FROM users WHERE id = ?", (uid,))
-                    row = cursor.fetchone()
-                    conn.close()
-                    if row:
-                        return {
-                            "authenticated": True,
-                            "user_id": uid,
-                            "role": row["role"] or "feature_user",
-                            "facility_id": row["facility_id"]
-                        }
-                    # User authenticated via token but not yet provisioned in DB
-                    return {
-                        "authenticated": True,
-                        "user_id": uid,
-                        "role": "feature_user",
-                        "facility_id": None
-                    }
-        except Exception:
-            pass
-    return {"authenticated": False, "role": None, "facility_id": None}
+    token = auth_header[7:].strip()
+    claims = verify_jwt_token(token, app.config)
+    if not claims:
+        return {"authenticated": False, "role": None, "facility_id": None, "email": None}
+
+    uid = str(claims.get("sub") or claims.get("id") or "").strip()
+    claim_email = str(claims.get("email") or "").strip().lower() or None
+    if not uid and not claim_email:
+        return {"authenticated": False, "role": None, "facility_id": None, "email": None}
+
+    conn = get_db()
+    row = None
+    if uid:
+        row = conn.execute(
+            "SELECT id, email, role, facility_id FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+    if not row and claim_email:
+        row = conn.execute(
+            "SELECT id, email, role, facility_id FROM users WHERE lower(email) = ?",
+            (claim_email,),
+        ).fetchone()
+    conn.close()
+
+    if row:
+        return {
+            "authenticated": True,
+            "user_id": row["id"],
+            "email": (row["email"] or claim_email or "").lower() or None,
+            "role": row["role"] or "feature_user",
+            "facility_id": row["facility_id"],
+        }
+
+    # Authenticated via valid JWT but not yet provisioned in operational DB
+    return {
+        "authenticated": True,
+        "user_id": uid or claim_email,
+        "email": claim_email,
+        "role": "feature_user",
+        "facility_id": None,
+    }
+
+
+def require_facility_access(allowed_roles=None):
+    """Fail-closed guard requiring valid authentication + active facility assignment."""
+    allowed = allowed_roles if allowed_roles is not None else ALLOWED_FACILITY_ROLES
+    auth_info = verify_request_auth()
+    if not auth_info.get("authenticated"):
+        return None, (
+            jsonify({
+                "error": "Authentication required. Provide a valid Bearer JWT token.",
+                "code": "AUTH_REQUIRED",
+            }),
+            401,
+        )
+
+    role = auth_info.get("role")
+    facility_id = auth_info.get("facility_id")
+    if role == "feature_user" or not facility_id or role not in allowed:
+        return None, (
+            jsonify({
+                "error": "Access restricted to authorized facility personnel with an assigned facility.",
+                "code": "FACILITY_ACCESS_REQUIRED",
+            }),
+            403,
+        )
+    return auth_info, None
+
+
+def require_admin_or_manager():
+    """Authorizes either an explicit X-Admin-Secret header OR an authenticated facility manager."""
+    admin_header = request.headers.get("X-Admin-Secret", "")
+    if is_valid_admin_secret(admin_header, app.config):
+        return {"actor": "Administrator (API Secret)", "is_admin": True, "facility_id": None}, None
+
+    auth_info = verify_request_auth()
+    if not auth_info.get("authenticated"):
+        return None, (
+            jsonify({
+                "error": "Administrator secret or Operations Manager authorization required.",
+                "code": "AUTH_REQUIRED",
+            }),
+            401,
+        )
+
+    if auth_info.get("role") != "manager" or not auth_info.get("facility_id"):
+        return None, (
+            jsonify({
+                "error": "Administrator or Operations Manager role required for access governance.",
+                "code": "PERMISSION_DENIED",
+            }),
+            403,
+        )
+    return {
+        "actor": auth_info.get("email") or auth_info.get("user_id") or "Manager",
+        "is_admin": False,
+        "facility_id": auth_info.get("facility_id"),
+    }, None
+
+
+def verify_ingest_key(data):
+    """Validates ESP32 hardware ingest credentials against devices table or AEGIS_INGEST_KEY."""
+    provided = (
+        request.headers.get("X-Ingest-Key")
+        or (
+            request.headers.get("Authorization", "")[7:]
+            if request.headers.get("Authorization", "").startswith("Bearer ")
+            else ""
+        )
+        or (data.get("key") if isinstance(data, dict) else None)
+        or (data.get("ingest_key") if isinstance(data, dict) else None)
+        or ""
+    )
+    provided = str(provided).strip()
+    if not provided:
+        return None
+
+    device_id = str((data or {}).get("device_id") or "aegis-node-01").strip()
+
+    env_key = (app.config.get("INGEST_KEY") or os.environ.get("AEGIS_INGEST_KEY") or "").strip()
+    if env_key and hmac.compare_digest(env_key, provided):
+        return {"device_id": device_id, "facility_id": "FACILITY-01"}
+
+    conn = get_db()
+    row = conn.execute(
+        "SELECT id, ingest_key, facility_id FROM devices WHERE id = ?",
+        (device_id,),
+    ).fetchone()
+    if not row:
+        # Also allow looking up by matching key in case device_id was omitted
+        candidates = conn.execute("SELECT id, ingest_key, facility_id FROM devices").fetchall()
+        conn.close()
+        for c in candidates:
+            if hmac.compare_digest(str(c["ingest_key"]), provided):
+                return {"device_id": c["id"], "facility_id": c["facility_id"] or "FACILITY-01"}
+        return None
+    conn.close()
+
+    if hmac.compare_digest(str(row["ingest_key"]), provided):
+        return {"device_id": row["id"], "facility_id": row["facility_id"] or "FACILITY-01"}
+    return None
 
 
 # ====================================================================
@@ -423,25 +588,31 @@ def get_feature_docs():
 @app.route("/api/users/sync", methods=["POST"])
 def sync_user():
     """
-    Synchronizes authenticated user accounts to SQLite.
+    Synchronizes an authenticated user account to SQLite using verified JWT claims.
     Fails closed: role defaults to 'feature_user'. Client request bodies
-    cannot self-assign or elevate facility roles (technician, manager, auditor).
+    cannot spoof identity or elevate facility roles.
     """
     try:
-        data = request.get_json(force=True, silent=True)
-        if not data or not data.get("email"):
-            return jsonify({"error": "Missing user payload"}), 400
+        auth_info = verify_request_auth()
+        if not auth_info.get("authenticated"):
+            return jsonify({"error": "Authentication required", "code": "AUTH_REQUIRED"}), 401
 
-        uid = str(data.get("id") or data.get("email"))
-        email = str(data.get("email"))
+        data = request.get_json(force=True, silent=True) or {}
+        uid = str(auth_info.get("user_id") or "").strip()
+        email = str(auth_info.get("email") or data.get("email") or "").strip().lower()
+        if not email or not uid:
+            return jsonify({"error": "Verified token missing user email/id"}), 400
+
         name = str(data.get("name") or email.split("@")[0])
         avatar = data.get("avatar")
         provider = str(data.get("provider") or "google")
         now = datetime.now().isoformat()
 
         conn = get_db()
-        # Look up existing user to preserve any administrator role and prevent duplication
-        cursor = conn.execute("SELECT id, role, facility_id FROM users WHERE id = ? OR lower(email) = lower(?)", (uid, email))
+        cursor = conn.execute(
+            "SELECT id, role, facility_id FROM users WHERE id = ? OR lower(email) = lower(?)",
+            (uid, email),
+        )
         existing = cursor.fetchone()
         current_role = existing["role"] if existing and existing["role"] else "feature_user"
         current_facility = existing["facility_id"] if existing else None
@@ -481,12 +652,13 @@ def sync_user():
 @app.route("/api/users/assign-role", methods=["POST"])
 def assign_role():
     """
-    Menu-driven role assignment request endpoint.
-    Receives request showing user email and target role/facility.
-    Validates role, provisions the user in SQLite database, and optionally
-    synchronizes with Supabase if credentials are provided in environment.
+    Protected role provisioning endpoint. Requires X-Admin-Secret or authenticated Operations Manager.
     """
     try:
+        admin_ctx, auth_err = require_admin_or_manager()
+        if auth_err:
+            return auth_err
+
         data = request.get_json(force=True, silent=True)
         if not data or not data.get("email"):
             return jsonify({"error": "Missing email or payload"}), 400
@@ -501,7 +673,6 @@ def assign_role():
         if role not in allowed_roles:
             return jsonify({"error": f"Invalid role: {role}. Allowed roles: {list(allowed_roles)}"}), 400
 
-        # Feature users have no facility assignment
         if role == "feature_user":
             facility_id = None
 
@@ -530,25 +701,8 @@ def assign_role():
         conn.commit()
         conn.close()
 
-        # Synchronize to public/assigned_roles.json for instant frontend reflection
-        try:
-            public_json_path = os.path.join(BACKEND_DIR, "..", "public", "assigned_roles.json")
-            roles_cache = {}
-            if os.path.exists(public_json_path):
-                with open(public_json_path, "r", encoding="utf-8") as f:
-                    roles_cache = json.load(f)
-            roles_cache[email] = {
-                "role": role,
-                "facility_id": facility_id,
-                "updated_at": now
-            }
-            with open(public_json_path, "w", encoding="utf-8") as f:
-                json.dump(roles_cache, f, indent=2)
-        except Exception:
-            pass
-
         print("\n" + "=" * 60)
-        print("   [AEGIS RBAC] ROLE ASSIGNED VIA BACKEND MENU REQUEST")
+        print(f"   [AEGIS RBAC] ROLE ASSIGNED BY {admin_ctx['actor']}")
         print(f"   Account Email: {email}")
         print(f"   Assigned Role: {role.upper()}")
         print(f"   Facility ID:   {facility_id or 'None (Documentation Mode)'}")
@@ -561,7 +715,6 @@ def assign_role():
         sb_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
         if sb_url and sb_key:
             try:
-                import urllib.request
                 req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?id=eq.{actual_id}"
                 headers = {
                     "apikey": sb_key,
@@ -571,7 +724,7 @@ def assign_role():
                 }
                 body = json.dumps({"role": role, "facility_id": facility_id, "updated_at": now}).encode("utf-8")
                 req = urllib.request.Request(req_url, data=body, headers=headers, method="PATCH")
-                with urllib.request.urlopen(req) as resp:
+                with urllib.request.urlopen(req, timeout=5) as resp:
                     if resp.status in (200, 204):
                         supabase_synced = True
             except Exception as sb_err:
@@ -600,17 +753,24 @@ def assign_role():
 @app.route("/api/roles/request-access", methods=["POST"])
 def request_role_access():
     """
-    Endpoint for users (e.g. Feature Explorers) to submit an access request
-    for an operational role (Technician, Operations Manager, Auditor).
-    Queues the request for higher-level authority review in the backend.
+    Authenticated endpoint for a signed-in user to submit an operational role request
+    for their own verified email address.
     """
     try:
-        data = request.get_json(force=True, silent=True)
-        if not data or not data.get("email"):
-            return jsonify({"error": "Missing user email"}), 400
+        auth_info = verify_request_auth()
+        if not auth_info.get("authenticated"):
+            return jsonify({"error": "Authentication required", "code": "AUTH_REQUIRED"}), 401
 
-        email = str(data.get("email")).strip().lower()
-        uid = str(data.get("id") or email)
+        data = request.get_json(force=True, silent=True) or {}
+        verified_email = (auth_info.get("email") or "").strip().lower()
+        body_email = str(data.get("email") or "").strip().lower()
+        email = verified_email or body_email
+        if not email:
+            return jsonify({"error": "Missing user email"}), 400
+        if verified_email and body_email and body_email != verified_email and auth_info.get("role") != "manager":
+            return jsonify({"error": "Cannot request role access on behalf of another email."}), 403
+
+        uid = str(auth_info.get("user_id") or data.get("id") or email)
         name = str(data.get("name") or email.split("@")[0])
         role = str(data.get("role") or data.get("requested_role") or "technician").strip()
         raw_facility = data.get("facility_id")
@@ -623,7 +783,6 @@ def request_role_access():
         now = datetime.now().isoformat()
         conn = get_db()
 
-        # Check for existing pending request
         cursor = conn.execute(
             "SELECT id FROM role_requests WHERE lower(email) = ? AND status = 'pending'",
             (email,)
@@ -647,38 +806,13 @@ def request_role_access():
         conn.commit()
         conn.close()
 
-        # Log notice to backend terminal for higher authority review
         print("\n" + "=" * 65)
         print("   [AEGIS ACCESS GOVERNANCE] NEW ROLE ACCESS REQUEST RECEIVED")
         print(f"   Applicant Email: {email}")
-        print(f"   Name:            {name}")
         print(f"   Requested Role:  {role.upper()}")
         print(f"   Facility ID:     {facility_id}")
-        print(f"   Status:          PENDING ADMINISTRATIVE VERIFICATION")
-        print(f"   Timestamp:       {now}")
-        print("   Review command:  python backend/manage_roles.py")
+        print(f"   Review command:  python backend/manage_roles.py")
         print("=" * 65 + "\n")
-
-        # Synchronize to public/role_requests.json for instant UI feedback
-        try:
-            req_path = os.path.join(BACKEND_DIR, "..", "public", "role_requests.json")
-            cache = {}
-            if os.path.exists(req_path):
-                with open(req_path, "r", encoding="utf-8") as f:
-                    cache = json.load(f)
-            cache[email] = {
-                "id": req_id,
-                "email": email,
-                "name": name,
-                "requested_role": role,
-                "facility_id": facility_id,
-                "status": "pending",
-                "created_at": now
-            }
-            with open(req_path, "w", encoding="utf-8") as f:
-                json.dump(cache, f, indent=2)
-        except Exception:
-            pass
 
         return jsonify({
             "status": "pending",
@@ -703,8 +837,12 @@ def request_role_access():
 @app.route("/api/roles/requests", methods=["GET"])
 def get_role_requests():
     """
-    Lists access requests for higher-level authority inspection.
+    Lists access requests. Restricted to Administrator Secret or Operations Manager.
     """
+    _, auth_err = require_admin_or_manager()
+    if auth_err:
+        return auth_err
+
     status_filter = request.args.get("status")
     conn = get_db()
     if status_filter:
@@ -717,13 +855,23 @@ def get_role_requests():
 
 
 @app.route("/api/roles/request-status", methods=["GET"])
+@app.route("/api/roles/status", methods=["GET"])
 def get_user_request_status():
     """
-    Returns latest request status for an applicant email.
+    Returns latest request status for the authenticated user.
     """
-    email = request.args.get("email", "").strip().lower()
+    auth_info = verify_request_auth()
+    if not auth_info.get("authenticated"):
+        return jsonify({"error": "Authentication required", "code": "AUTH_REQUIRED"}), 401
+
+    verified_email = (auth_info.get("email") or "").strip().lower()
+    requested_email = request.args.get("email", "").strip().lower()
+    email = requested_email or verified_email
     if not email:
         return jsonify({"error": "Missing email parameter"}), 400
+
+    if verified_email and email != verified_email and auth_info.get("role") != "manager":
+        return jsonify({"error": "Forbidden: Cannot inspect another user's role request status."}), 403
 
     conn = get_db()
     cursor = conn.execute(
@@ -739,12 +887,54 @@ def get_user_request_status():
     return jsonify({"has_request": True, "request": dict(row)}), 200
 
 
+@app.route("/api/roles/withdraw-request", methods=["POST"])
+def withdraw_own_role_request():
+    """
+    Allows an authenticated user to withdraw only their own pending role request.
+    """
+    auth_info = verify_request_auth()
+    if not auth_info.get("authenticated"):
+        return jsonify({"error": "Authentication required", "code": "AUTH_REQUIRED"}), 401
+
+    verified_email = (auth_info.get("email") or "").strip().lower()
+    if not verified_email:
+        return jsonify({"error": "Verified token missing email claim"}), 400
+
+    now = datetime.now().isoformat()
+    conn = get_db()
+    cursor = conn.execute(
+        "SELECT id FROM role_requests WHERE lower(email) = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+        (verified_email,),
+    )
+    target_req = cursor.fetchone()
+    if not target_req:
+        conn.close()
+        return jsonify({"success": True, "message": "No active pending request to withdraw."}), 200
+
+    conn.execute(
+        """
+        UPDATE role_requests
+        SET status = 'withdrawn', reviewed_at = ?, reviewed_by = 'Applicant (Withdrawn)'
+        WHERE id = ?
+        """,
+        (now, target_req["id"]),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "request_status": "withdrawn"}), 200
+
+
 @app.route("/api/roles/approve-request", methods=["POST"])
 def review_role_request():
     """
-    Higher-level authority endpoint to approve or reject a role access request.
+    Protected governance endpoint to approve or reject a pending role access request.
+    Requires X-Admin-Secret header OR an authenticated Operations Manager session.
     """
     try:
+        admin_ctx, auth_err = require_admin_or_manager()
+        if auth_err:
+            return auth_err
+
         data = request.get_json(force=True, silent=True)
         if not data:
             return jsonify({"error": "Missing payload"}), 400
@@ -752,7 +942,7 @@ def review_role_request():
         req_id = data.get("id") or data.get("request_id")
         email = str(data.get("email") or "").strip().lower()
         action = str(data.get("action") or "approve").strip().lower()
-        reviewer = str(data.get("reviewer") or "Administrator").strip()
+        reviewer = admin_ctx["actor"]
 
         now = datetime.now().isoformat()
         conn = get_db()
@@ -780,7 +970,6 @@ def review_role_request():
 
         if action == "approve":
             new_status = "approved"
-            # Update user in database or insert if non-existent
             cursor = conn.execute("SELECT id FROM users WHERE lower(email) = ? OR id = ?", (target_email, target_uid))
             existing_user = cursor.fetchone()
             if existing_user:
@@ -806,45 +995,12 @@ def review_role_request():
         conn.commit()
         conn.close()
 
-        # Update public/assigned_roles.json if approved
-        if action == "approve":
-            try:
-                public_json_path = os.path.join(BACKEND_DIR, "..", "public", "assigned_roles.json")
-                roles_cache = {}
-                if os.path.exists(public_json_path):
-                    with open(public_json_path, "r", encoding="utf-8") as f:
-                        roles_cache = json.load(f)
-                roles_cache[target_email] = {
-                    "role": target_role,
-                    "facility_id": facility_id,
-                    "updated_at": now
-                }
-                with open(public_json_path, "w", encoding="utf-8") as f:
-                    json.dump(roles_cache, f, indent=2)
-            except Exception:
-                pass
-
-        # Update public/role_requests.json
-        try:
-            req_path = os.path.join(BACKEND_DIR, "..", "public", "role_requests.json")
-            cache = {}
-            if os.path.exists(req_path):
-                with open(req_path, "r", encoding="utf-8") as f:
-                    cache = json.load(f)
-            if target_email in cache:
-                cache[target_email]["status"] = new_status
-                cache[target_email]["reviewed_at"] = now
-            with open(req_path, "w", encoding="utf-8") as f:
-                json.dump(cache, f, indent=2)
-        except Exception:
-            pass
-
         print("\n" + "=" * 65)
         print(f"   [AEGIS ACCESS GOVERNANCE] REQUEST {new_status.upper()}")
         print(f"   User:     {target_email}")
         print(f"   Role:     {target_role if action == 'approve' else 'N/A'}")
         print(f"   Facility: {facility_id if action == 'approve' else 'N/A'}")
-        print(f"   Action:   {action.capitalize()} by Administrator")
+        print(f"   Action:   {action.capitalize()} by {reviewer}")
         print("=" * 65 + "\n")
 
         return jsonify({
@@ -862,11 +1018,11 @@ def review_role_request():
 @app.route("/api/users", methods=["GET"])
 def get_users():
     """
-    User accounts list. Restricted to authorized management callers.
+    User accounts list. Strictly restricted to authenticated Operations Managers and Auditors.
     """
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and auth_info.get("role") == "feature_user":
-        return jsonify({"error": "Forbidden: Feature users cannot inspect user accounts."}), 403
+    _, auth_err = require_facility_access({"manager", "auditor"})
+    if auth_err:
+        return auth_err
 
     conn = get_db()
     cursor = conn.execute("SELECT id, email, name, avatar, role, facility_id, created_at, last_login FROM users GROUP BY lower(email) ORDER BY last_login DESC")
@@ -876,8 +1032,140 @@ def get_users():
 
 
 # ====================================================================
-# TELEMETRY INGESTION ENDPOINT (CALLED BY ESP32 / WOKWI)
+# EDGE DEVICE CREDENTIALS & TELEMETRY INGESTION
 # ====================================================================
+
+@app.route("/api/devices", methods=["GET"])
+def get_devices():
+    """Returns registered ESP32 edge nodes and their ingest keys to Operations Managers only."""
+    auth_info, auth_err = require_facility_access({"manager"})
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT id, label, ingest_key, facility_id, last_seen_at, created_at FROM devices WHERE facility_id = ? ORDER BY created_at ASC",
+        (auth_info["facility_id"],),
+    ).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows]), 200
+
+
+@app.route("/api/devices/rotate-key", methods=["POST"])
+def rotate_device_key():
+    """Rotates an edge node's ingest key. Operations Manager only."""
+    auth_info, auth_err = require_facility_access({"manager"})
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    device_id = str(data.get("device_id") or "aegis-node-01").strip()
+    new_key = secrets.token_hex(24)
+
+    conn = get_db()
+    cur = conn.execute(
+        "UPDATE devices SET ingest_key = ? WHERE id = ? AND facility_id = ?",
+        (new_key, device_id, auth_info["facility_id"]),
+    )
+    if cur.rowcount == 0:
+        conn.execute(
+            "INSERT INTO devices (id, label, ingest_key, facility_id, created_at) VALUES (?, ?, ?, ?, ?)",
+            (device_id, device_id, new_key, auth_info["facility_id"], datetime.now().isoformat()),
+        )
+    conn.commit()
+    conn.close()
+    return jsonify({"device_id": device_id, "ingest_key": new_key}), 200
+
+
+def get_log_dir():
+    log_dir = app.config.get("LOG_DIR") or os.path.join(BACKEND_DIR, "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    return log_dir
+
+
+def append_daily_telemetry_log(record):
+    """Appends incoming hardware telemetry to daily rotated CSV & JSONL archives."""
+    try:
+        log_dir = get_log_dir()
+        day_tag = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        jsonl_path = os.path.join(log_dir, f"telemetry_{day_tag}.jsonl")
+        with open(jsonl_path, "a", encoding="utf-8") as jf:
+            jf.write(json.dumps(record) + "\n")
+
+        csv_path = os.path.join(log_dir, f"telemetry_{day_tag}.csv")
+        fieldnames = [
+            "timestamp", "device_id", "asset_id", "temperature", "humidity",
+            "vibration", "current", "flow", "light", "gas",
+            "crest_factor", "dominant_freq_hz", "bpfo_band_rms", "anomaly_score", "status",
+        ]
+        write_header = not os.path.exists(csv_path)
+        with open(csv_path, "a", newline="", encoding="utf-8") as cf:
+            writer = csv.DictWriter(cf, fieldnames=fieldnames)
+            if write_header:
+                writer.writeheader()
+            writer.writerow({k: record.get(k) for k in fieldnames})
+    except Exception:
+        pass
+
+
+def mirror_telemetry_to_supabase(device_id, asset_id, metrics, recorded_at):
+    """Forwards verified edge readings to Supabase cloud sensor_readings asynchronously."""
+    if app.config.get("DISABLE_SUPABASE_RELAY"):
+        return
+    sb_url = (os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL") or "").strip().rstrip("/")
+    sb_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if not sb_url or not sb_key or "YOUR_PROJECT_REF" in sb_url:
+        return
+
+    unit_map = {
+        "vibration": "mm/s", "current": "A", "temperature": "C", "humidity": "%",
+        "flow": "L/min", "light": "lux", "gas": "ppm",
+        "crest_factor": "ratio", "dominant_freq_hz": "Hz", "bpfo_band_rms": "mm/s",
+    }
+    rows = [
+        {
+            "device_id": device_id,
+            "asset": asset_id,
+            "metric": m,
+            "value": float(v),
+            "unit": unit_map.get(m),
+            "recorded_at": recorded_at,
+        }
+        for m, v in metrics.items()
+        if v is not None
+    ]
+    if not rows:
+        return
+
+    def _push():
+        try:
+            headers = {
+                "apikey": sb_key,
+                "Authorization": f"Bearer {sb_key}",
+                "Content-Type": "application/json",
+                "Prefer": "return=minimal",
+            }
+            req = urllib.request.Request(
+                f"{sb_url}/rest/v1/sensor_readings",
+                data=json.dumps(rows).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=4):
+                pass
+            patch_req = urllib.request.Request(
+                f"{sb_url}/rest/v1/devices?id=eq.{urllib.parse.quote(device_id)}",
+                data=json.dumps({"last_seen_at": recorded_at}).encode("utf-8"),
+                headers=headers,
+                method="PATCH",
+            )
+            with urllib.request.urlopen(patch_req, timeout=4):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_push, daemon=True).start()
+
 
 @app.route("/api/sensor-data", methods=["POST"])
 @app.route("/api/public/ingest", methods=["POST"])
@@ -887,8 +1175,16 @@ def receive_sensor_data():
         if not data:
             return jsonify({"error": "Invalid or missing JSON payload"}), 400
 
-        # Handle both flat format {"temperature": 28.5, ...}
-        # and nested format {"readings": [{"metric": "temperature", "value": 28.5}, ...]}
+        device_ctx = verify_ingest_key(data)
+        if not device_ctx:
+            return jsonify({
+                "error": "Invalid or missing device ingest key.",
+                "code": "INVALID_INGEST_KEY",
+            }), 401
+
+        device_id = device_ctx["device_id"]
+        asset_id = str(data.get("asset") or data.get("asset_id") or "AHU-03").strip()
+
         temperature = data.get("temperature")
         humidity = data.get("humidity")
         vibration = data.get("vibration")
@@ -896,6 +1192,9 @@ def receive_sensor_data():
         flow = data.get("flow")
         light = data.get("light")
         gas = data.get("gas")
+        crest_factor = data.get("crest_factor")
+        dominant_freq_hz = data.get("dominant_freq_hz")
+        bpfo_band_rms = data.get("bpfo_band_rms")
 
         if "readings" in data and isinstance(data["readings"], list):
             for r in data["readings"]:
@@ -908,8 +1207,26 @@ def receive_sensor_data():
                 elif m == "flow": flow = v
                 elif m == "light": light = v
                 elif m == "gas": gas = v
+                elif m == "crest_factor": crest_factor = v
+                elif m == "dominant_freq_hz": dominant_freq_hz = v
+                elif m == "bpfo_band_rms": bpfo_band_rms = v
 
-        # Convert numeric strings if necessary
+        vib_samples = data.get("vib_samples")
+        if isinstance(vib_samples, list) and len(vib_samples) >= 8:
+            dsp = analyze_vibration_waveform(
+                vib_samples,
+                sample_rate_hz=float(data.get("sample_rate_hz") or 400.0),
+                rated_rpm=float(data.get("rated_rpm") or 1750.0),
+            )
+            if vibration is None:
+                vibration = dsp["vibration_mm_s"]
+            if crest_factor is None:
+                crest_factor = dsp["crest_factor"]
+            if dominant_freq_hz is None:
+                dominant_freq_hz = dsp["dominant_freq_hz"]
+            if bpfo_band_rms is None:
+                bpfo_band_rms = dsp["bpfo_band_rms"]
+
         try: temperature = float(temperature) if temperature is not None else None
         except (ValueError, TypeError): temperature = None
 
@@ -925,20 +1242,27 @@ def receive_sensor_data():
         try: flow = float(flow) if flow is not None else None
         except (ValueError, TypeError): flow = None
 
-        try: light = int(light) if light is not None else None
+        try: light = int(float(light)) if light is not None else None
         except (ValueError, TypeError): light = None
 
-        try: gas = int(gas) if gas is not None else None
+        try: gas = int(float(gas)) if gas is not None else None
         except (ValueError, TypeError): gas = None
 
-        # Synthesize fallback current or flow if not provided by hardware node
+        try: crest_factor = float(crest_factor) if crest_factor is not None else None
+        except (ValueError, TypeError): crest_factor = None
+
+        try: dominant_freq_hz = float(dominant_freq_hz) if dominant_freq_hz is not None else None
+        except (ValueError, TypeError): dominant_freq_hz = None
+
+        try: bpfo_band_rms = float(bpfo_band_rms) if bpfo_band_rms is not None else None
+        except (ValueError, TypeError): bpfo_band_rms = None
+
         if current is None and vibration is not None:
             current = round(13.5 + (vibration * 0.4), 1)
 
         if flow is None and vibration is not None:
             flow = 55.0 if vibration > 2.5 else 88.0
 
-        # Evaluated against ISO 10816 & Machine Nameplate Standards
         status = "Normal"
         anomalies = []
 
@@ -946,6 +1270,9 @@ def receive_sensor_data():
             anomalies.append("Vibration Critical (>2.5 mm/s)")
         elif vibration is not None and vibration > 1.8:
             anomalies.append("Vibration Warning (>1.8 mm/s)")
+
+        if crest_factor is not None and crest_factor > 4.5:
+            anomalies.append("Critical Bearing Impulsive Spall (Crest Factor > 4.5)")
 
         if temperature is not None and temperature > 48.0:
             anomalies.append("Motor Overheating (>48°C)")
@@ -963,21 +1290,75 @@ def receive_sensor_data():
         elif len(anomalies) > 0:
             status = "Warning"
 
-        timestamp = datetime.now().isoformat()
+        timestamp = datetime.now(timezone.utc).isoformat()
 
         conn = get_db()
+        hist_rows = [dict(r) for r in reversed(
+            conn.execute("SELECT * FROM sensor_data ORDER BY id DESC LIMIT 60").fetchall()
+        )]
+        current_sample = {
+            "device_id": device_id,
+            "asset_id": asset_id,
+            "temperature": temperature,
+            "humidity": humidity,
+            "vibration": vibration,
+            "current": current,
+            "flow": flow,
+            "light": light,
+            "gas": gas,
+            "crest_factor": crest_factor,
+            "dominant_freq_hz": dominant_freq_hz,
+            "bpfo_band_rms": bpfo_band_rms,
+            "status": status,
+            "timestamp": timestamp,
+        }
+        diag = compute_diagnostics(hist_rows + [current_sample])
+        anomaly_score = diag["isolationForest"]["anomalyScore"]
+        current_sample["anomaly_score"] = anomaly_score
+
         conn.execute("""
             INSERT INTO sensor_data 
-            (temperature, humidity, vibration, current, flow, light, gas, status, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (temperature, humidity, vibration, current, flow, light, gas, status, timestamp))
+            (device_id, asset_id, temperature, humidity, vibration, current, flow, light, gas,
+             crest_factor, dominant_freq_hz, bpfo_band_rms, anomaly_score, status, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            device_id, asset_id, temperature, humidity, vibration, current, flow, light, gas,
+            crest_factor, dominant_freq_hz, bpfo_band_rms, anomaly_score, status, timestamp,
+        ))
+        conn.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (timestamp, device_id))
         conn.commit()
         conn.close()
 
+        append_daily_telemetry_log(current_sample)
+        mirror_telemetry_to_supabase(
+            device_id,
+            asset_id,
+            {
+                "vibration": vibration,
+                "current": current,
+                "temperature": temperature,
+                "humidity": humidity,
+                "flow": flow,
+                "light": light,
+                "gas": gas,
+                "crest_factor": crest_factor,
+                "dominant_freq_hz": dominant_freq_hz,
+                "bpfo_band_rms": bpfo_band_rms,
+            },
+            timestamp,
+        )
+
         return jsonify({
             "message": "Telemetry recorded successfully",
+            "device_id": device_id,
+            "asset": asset_id,
             "status": status,
             "anomalies": anomalies,
+            "anomaly_score": anomaly_score,
+            "crest_factor": crest_factor,
+            "dominant_freq_hz": dominant_freq_hz,
+            "bpfo_band_rms": bpfo_band_rms,
+            "iso20816": diag["iso20816"],
             "timestamp": timestamp
         }), 201
 
@@ -986,18 +1367,14 @@ def receive_sensor_data():
 
 
 # ====================================================================
-# LATEST READING (POLLED BY FRONTEND DASHBOARD)
+# LATEST READING, HISTORY & STATS (FAIL-CLOSED FACILITY AUTH)
 # ====================================================================
 
 @app.route("/api/latest", methods=["GET"])
 def get_latest():
-    # Enforce role authorization if caller is authenticated as feature_user
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and (auth_info.get("role") == "feature_user" or not auth_info.get("facility_id")):
-        return jsonify({
-            "error": "Operational facility telemetry access restricted to authorized facility roles with a valid facility assignment.",
-            "code": "FACILITY_ACCESS_REQUIRED"
-        }), 403
+    _, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
 
     conn = get_db()
     cursor = conn.execute("SELECT * FROM sensor_data ORDER BY id DESC LIMIT 1")
@@ -1007,8 +1384,9 @@ def get_latest():
     if row:
         return jsonify(dict(row)), 200
 
-    # Fallback nominal baseline if no sensor readings exist yet
     return jsonify({
+        "device_id": "aegis-node-01",
+        "asset_id": "AHU-03",
         "temperature": 38.5,
         "humidity": 58.0,
         "vibration": 1.45,
@@ -1021,42 +1399,27 @@ def get_latest():
     }), 200
 
 
-# ====================================================================
-# HISTORICAL TELEMETRY (USED BY 24H CHARTS)
-# ====================================================================
-
 @app.route("/api/history", methods=["GET"])
 def get_history():
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and (auth_info.get("role") == "feature_user" or not auth_info.get("facility_id")):
-        return jsonify({
-            "error": "Operational facility history restricted to authorized facility roles with a valid facility assignment.",
-            "code": "FACILITY_ACCESS_REQUIRED"
-        }), 403
+    _, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
 
-    limit = request.args.get("limit", default=50, type=int)
+    limit = min(max(request.args.get("limit", default=50, type=int), 1), 1000)
     conn = get_db()
     cursor = conn.execute("SELECT * FROM sensor_data ORDER BY id DESC LIMIT ?", (limit,))
     rows = cursor.fetchall()
     conn.close()
 
-    # Reverse to return chronological order (oldest to newest)
     data = [dict(row) for row in reversed(rows)]
     return jsonify(data), 200
 
 
-# ====================================================================
-# FACILITY SUMMARY STATS
-# ====================================================================
-
 @app.route("/api/stats", methods=["GET"])
 def get_stats():
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and (auth_info.get("role") == "feature_user" or not auth_info.get("facility_id")):
-        return jsonify({
-            "error": "Operational facility statistics restricted to authorized facility roles with a valid facility assignment.",
-            "code": "FACILITY_ACCESS_REQUIRED"
-        }), 403
+    _, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
 
     conn = get_db()
     cursor = conn.execute("""
@@ -1083,6 +1446,271 @@ def get_stats():
     stats = dict(cursor.fetchone())
     conn.close()
     return jsonify(stats), 200
+
+
+@app.route("/api/diagnostics", methods=["GET"])
+@app.route("/api/analytics/summary", methods=["GET"])
+def get_ml_diagnostics():
+    """Runs real IsolationForest, Pearson correlation, polyfit RUL, and ASHRAE G36 AFDD on DB history."""
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
+    limit = min(max(request.args.get("limit", default=120, type=int), 5), 500)
+    asset_id = (request.args.get("asset_id") or "").strip()
+
+    conn = get_db()
+    if asset_id:
+        rows = conn.execute(
+            "SELECT * FROM sensor_data WHERE asset_id = ? ORDER BY id DESC LIMIT ?",
+            (asset_id, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM sensor_data ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+    dev = conn.execute(
+        "SELECT id, label, last_seen_at FROM devices WHERE facility_id = ? ORDER BY created_at ASC LIMIT 1",
+        (auth_info["facility_id"],),
+    ).fetchone()
+    conn.close()
+
+    chronological = [dict(r) for r in reversed(rows)]
+    result = compute_diagnostics(chronological)
+
+    last_seen = dev["last_seen_at"] if dev else None
+    online = False
+    if last_seen:
+        try:
+            dt = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            online = (datetime.now(timezone.utc) - dt).total_seconds() < 90.0
+        except Exception:
+            online = False
+
+    result["deviceStatus"] = {
+        "device_id": dev["id"] if dev else "aegis-node-01",
+        "label": dev["label"] if dev else "Aegis Node 01",
+        "last_seen_at": last_seen,
+        "online": online,
+    }
+    return jsonify(result), 200
+
+
+@app.route("/api/telemetry/daily-logs", methods=["GET"])
+def get_daily_telemetry_logs():
+    """Lists or exports daily rotated CSV/JSONL telemetry log archives for facility personnel."""
+    _, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
+    log_dir = get_log_dir()
+    req_date = (request.args.get("date") or "").strip()
+    fmt = (request.args.get("format") or "list").strip().lower()
+
+    if req_date:
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", req_date):
+            return jsonify({"error": "Invalid date format. Expected YYYY-MM-DD."}), 400
+        ext = "jsonl" if fmt == "json" else "csv"
+        file_path = os.path.join(log_dir, f"telemetry_{req_date}.{ext}")
+        if not os.path.exists(file_path):
+            return jsonify({"error": f"No telemetry log archived for {req_date}"}), 404
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        mime = "application/x-ndjson" if ext == "jsonl" else "text/csv"
+        return Response(
+            content,
+            mimetype=mime,
+            headers={"Content-Disposition": f'attachment; filename="aegis-telemetry-{req_date}.{ext}"'},
+        )
+
+    files = sorted(
+        [
+            {
+                "filename": fn,
+                "bytes": os.path.getsize(os.path.join(log_dir, fn)),
+            }
+            for fn in os.listdir(log_dir)
+            if fn.startswith("telemetry_") and (fn.endswith(".csv") or fn.endswith(".jsonl"))
+        ],
+        key=lambda x: x["filename"],
+        reverse=True,
+    )
+    return jsonify({"logs": files}), 200
+
+
+# ====================================================================
+# SHARED CMMS WORK ORDERS & ALERT ACKNOWLEDGEMENTS
+# ====================================================================
+
+@app.route("/api/work-orders", methods=["GET"])
+def list_work_orders():
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM work_orders WHERE facility_id = ? ORDER BY created_at DESC",
+        (auth_info["facility_id"],),
+    ).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows]), 200
+
+
+@app.route("/api/work-orders", methods=["POST"])
+def create_work_order():
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    wo_id = str(data.get("id") or f"WO-{uuid.uuid4().hex[:6].upper()}").strip()
+    asset = str(data.get("asset") or "").strip()
+    if not asset:
+        return jsonify({"error": "Missing asset identifier"}), 400
+
+    diagnosis = str(data.get("diagnosis") or (
+        "Bearing Degradation (Outer Race) 91%" if asset == "AHU-03" else "Strainer clogging 84%"
+    ))
+    priority = str(data.get("priority") or ("critical" if wo_id == "8821" else "advisory"))
+    status = str(data.get("status") or "dispatched")
+    assigned_to = str(data.get("assigned_to") or "J. Rivera")
+    now_iso = datetime.now().isoformat()
+
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO work_orders (id, asset, diagnosis, priority, status, assigned_to, facility_id, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            status = excluded.status,
+            assigned_to = excluded.assigned_to,
+            updated_at = excluded.updated_at
+        """,
+        (wo_id, asset, diagnosis, priority, status, assigned_to, auth_info["facility_id"], auth_info["user_id"], now_iso, now_iso),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM work_orders WHERE id = ?", (wo_id,)).fetchone()
+    conn.close()
+    return jsonify(dict(row)), 201
+
+
+@app.route("/api/work-orders/<wo_id>", methods=["PUT"])
+def update_work_order(wo_id):
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    status = data.get("status")
+    assigned_to = data.get("assigned_to")
+    allowed_statuses = {"dispatched", "in_progress", "completed"}
+    if status and status not in allowed_statuses:
+        return jsonify({"error": f"Invalid status '{status}'"}), 400
+
+    conn = get_db()
+    existing = conn.execute(
+        "SELECT * FROM work_orders WHERE id = ? AND facility_id = ?",
+        (wo_id, auth_info["facility_id"]),
+    ).fetchone()
+    if not existing:
+        conn.close()
+        return jsonify({"error": f"Work Order #{wo_id} not found"}), 404
+
+    now_iso = datetime.now().isoformat()
+    conn.execute(
+        """
+        UPDATE work_orders
+        SET status = COALESCE(?, status),
+            assigned_to = COALESCE(?, assigned_to),
+            updated_at = ?
+        WHERE id = ? AND facility_id = ?
+        """,
+        (status, assigned_to, now_iso, wo_id, auth_info["facility_id"]),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (wo_id,)).fetchone()
+    conn.close()
+    return jsonify(dict(updated)), 200
+
+
+@app.route("/api/work-orders", methods=["DELETE"])
+def clear_dispatched_work_orders():
+    auth_info, auth_err = require_facility_access({"manager"})
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    conn.execute(
+        "DELETE FROM work_orders WHERE facility_id = ? AND status = 'dispatched'",
+        (auth_info["facility_id"],),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True}), 200
+
+
+@app.route("/api/acknowledgements", methods=["GET"])
+def list_acknowledgements():
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT alert_key, facility_id, acknowledged_by, acknowledged_at FROM alert_acknowledgements WHERE facility_id = ?",
+        (auth_info["facility_id"],),
+    ).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows]), 200
+
+
+@app.route("/api/acknowledgements", methods=["POST"])
+def add_acknowledgement():
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    alert_key = str(data.get("alert_key") or "").strip()
+    if not alert_key:
+        return jsonify({"error": "Missing alert_key"}), 400
+
+    now_iso = datetime.now().isoformat()
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO alert_acknowledgements (alert_key, facility_id, acknowledged_by, acknowledged_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(alert_key, facility_id) DO UPDATE SET
+            acknowledged_by = excluded.acknowledged_by,
+            acknowledged_at = excluded.acknowledged_at
+        """,
+        (alert_key, auth_info["facility_id"], auth_info["user_id"], now_iso),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"alert_key": alert_key, "facility_id": auth_info["facility_id"], "acknowledged_at": now_iso}), 201
+
+
+@app.route("/api/acknowledgements/<alert_key>", methods=["DELETE"])
+def delete_acknowledgement(alert_key):
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    conn.execute(
+        "DELETE FROM alert_acknowledgements WHERE alert_key = ? AND facility_id = ?",
+        (alert_key, auth_info["facility_id"]),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "alert_key": alert_key}), 200
 
 
 # ====================================================================
@@ -1340,12 +1968,16 @@ def get_calendar_status():
 @app.route("/api/calendar/events", methods=["GET"])
 def get_calendar_events():
     """
-    Returns maintenance events from the central facility schedule database.
-    Supports filtering by asset_id, priority, status, and date range.
+    Returns maintenance events from the facility schedule database.
+    Scoped to the caller's authorized facility_id.
     """
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
     conn = get_db()
-    query = "SELECT * FROM maintenance_events WHERE 1=1"
-    params = []
+    query = "SELECT * FROM maintenance_events WHERE facility_id = ?"
+    params = [auth_info["facility_id"]]
 
     asset_id = request.args.get("asset_id")
     if asset_id:
@@ -1373,15 +2005,11 @@ def get_calendar_events():
 def create_calendar_event():
     """
     Creates a new maintenance event in the central schedule.
-    Enforces role authorization: requires facility technician or manager.
+    Restricted to Operations Manager role.
     """
-    auth_info = verify_request_auth()
-    # If authenticated, verify facility permission
-    if auth_info.get("authenticated") and auth_info.get("role") == "feature_user":
-        return jsonify({
-            "error": "Creating maintenance events requires authorized technician or manager role.",
-            "code": "PERMISSION_DENIED"
-        }), 403
+    auth_info, auth_err = require_facility_access({"manager"})
+    if auth_err:
+        return auth_err
 
     data = request.get_json(silent=True) or {}
     title = data.get("title", "").strip()
@@ -1420,7 +2048,7 @@ def create_calendar_event():
         data.get("window_reason", "Scheduled facility inspection"),
         data.get("parts", "Standard Inspection Kit"),
         data.get("sop", "SOP-GEN-01"),
-        auth_info.get("facility_id") or "FACILITY-01",
+        auth_info["facility_id"],
         now_iso,
         now_iso
     ))
@@ -1433,35 +2061,49 @@ def create_calendar_event():
 @app.route("/api/calendar/events/<event_id>", methods=["PUT"])
 def update_calendar_event(event_id):
     """
-    Updates an existing maintenance task status, timing, or details.
+    Updates an existing maintenance task status (technicians/managers) or schedule details (managers).
     """
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and auth_info.get("role") == "feature_user":
-        return jsonify({"error": "Updating tasks requires authorized facility role.", "code": "PERMISSION_DENIED"}), 403
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
 
     data = request.get_json(silent=True) or {}
     conn = get_db()
-    cursor = conn.execute("SELECT * FROM maintenance_events WHERE id = ?", (event_id,))
+    cursor = conn.execute(
+        "SELECT * FROM maintenance_events WHERE id = ? AND facility_id = ?",
+        (event_id, auth_info["facility_id"]),
+    )
     existing = cursor.fetchone()
     if not existing:
         conn.close()
         return jsonify({"error": f"Event #{event_id} not found"}), 404
 
+    is_manager = auth_info.get("role") == "manager"
+    allowed_fields = (
+        ["title", "date", "start_time", "end_time", "technician", "priority", "status", "parts", "sop", "window_reason"]
+        if is_manager
+        else ["status"]
+    )
+
     now_iso = datetime.now().isoformat()
-    fields = ["title", "date", "start_time", "end_time", "technician", "priority", "status", "parts", "sop", "window_reason"]
     updates = []
     values = []
 
-    for f in fields:
+    for f in allowed_fields:
         if f in data:
             updates.append(f"{f} = ?")
             values.append(data[f])
+
+    if not updates and not is_manager:
+        conn.close()
+        return jsonify({"error": "Technicians may only update task status.", "code": "PERMISSION_DENIED"}), 403
 
     if updates:
         updates.append("updated_at = ?")
         values.append(now_iso)
         values.append(event_id)
-        conn.execute(f"UPDATE maintenance_events SET {', '.join(updates)} WHERE id = ?", values)
+        values.append(auth_info["facility_id"])
+        conn.execute(f"UPDATE maintenance_events SET {', '.join(updates)} WHERE id = ? AND facility_id = ?", values)
         conn.commit()
 
     conn.close()
@@ -1472,14 +2114,17 @@ def update_calendar_event(event_id):
 def delete_calendar_event(event_id):
     """
     Removes a maintenance event from the schedule.
-    Restricted to manager role when authenticated.
+    Restricted strictly to Operations Manager role within their facility.
     """
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and auth_info.get("role") != "manager":
-        return jsonify({"error": "Deleting maintenance tasks requires manager authority.", "code": "PERMISSION_DENIED"}), 403
+    auth_info, auth_err = require_facility_access({"manager"})
+    if auth_err:
+        return auth_err
 
     conn = get_db()
-    conn.execute("DELETE FROM maintenance_events WHERE id = ?", (event_id,))
+    conn.execute(
+        "DELETE FROM maintenance_events WHERE id = ? AND facility_id = ?",
+        (event_id, auth_info["facility_id"]),
+    )
     conn.execute("DELETE FROM synced_calendar_events WHERE aegis_task_id = ?", (event_id,))
     conn.commit()
     conn.close()
@@ -1489,10 +2134,11 @@ def delete_calendar_event(event_id):
 @app.route("/api/calendar/feed.ics", methods=["GET"])
 def get_ical_feed():
     """
-    Public RFC 5545 iCalendar calendar subscription endpoint.
-    Users can subscribe via Apple Calendar, Google Calendar, or Microsoft Outlook.
+    RFC 5545 iCalendar calendar subscription endpoint.
+    Requires authenticated facility user OR explicit facility query matching provisioned facility.
     """
-    facility_id = request.args.get("facility", "FACILITY-01")
+    auth_info = verify_request_auth()
+    facility_id = auth_info.get("facility_id") if auth_info.get("authenticated") else request.args.get("facility", "FACILITY-01")
     conn = get_db()
     cursor = conn.execute("SELECT * FROM maintenance_events WHERE facility_id = ? ORDER BY date ASC", (facility_id,))
     tasks = [dict(row) for row in cursor.fetchall()]
@@ -1512,12 +2158,11 @@ def get_ical_feed():
 @app.route("/api/calendar/ics/import", methods=["POST"])
 def import_ical_file():
     """
-    Imports .ics file or raw iCalendar text.
-    Validates VEVENT blocks, prevents duplicate events, and saves to database.
+    Imports .ics file or raw iCalendar text. Restricted to Operations Managers.
     """
-    auth_info = verify_request_auth()
-    if auth_info.get("authenticated") and auth_info.get("role") == "feature_user":
-        return jsonify({"error": "Importing schedules requires facility role authorization.", "code": "PERMISSION_DENIED"}), 403
+    auth_info, auth_err = require_facility_access({"manager"})
+    if auth_err:
+        return auth_err
 
     ics_text = ""
     if "file" in request.files:
@@ -1539,7 +2184,7 @@ def import_ical_file():
     duplicate_count = 0
 
     now_iso = datetime.now().isoformat()
-    facility_id = auth_info.get("facility_id") or "FACILITY-01"
+    facility_id = auth_info["facility_id"]
 
     for ev in parsed_events:
         cursor = conn.execute("SELECT id FROM maintenance_events WHERE id = ?", (ev["id"],))
@@ -1578,9 +2223,12 @@ def import_ical_file():
 @app.route("/api/calendar/google/auth-url", methods=["GET"])
 def google_calendar_auth_url():
     """
-    Generates genuine Google OAuth 2.0 authorization URL for calendar access.
-    Returns 400 with honest error if environment variables are not configured.
+    Generates genuine Google OAuth 2.0 authorization URL with HMAC-signed CSRF state.
     """
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
     conf = get_google_config()
     if not conf["configured"]:
         return jsonify({
@@ -1590,12 +2238,11 @@ def google_calendar_auth_url():
             "required_env_vars": conf["required_env_vars"]
         }), 400
 
-    auth_info = verify_request_auth()
-    state_payload = {
-        "user_id": auth_info.get("user_id") or "demo-user",
-        "redirect": request.args.get("return_url", "/#maintenance-calendar")
-    }
-    state = base64.urlsafe_b64encode(json.dumps(state_payload).encode()).decode()
+    state = sign_oauth_state({
+        "user_id": auth_info["user_id"],
+        "facility_id": auth_info["facility_id"],
+        "redirect": request.args.get("return_url", "/#maintenance-calendar"),
+    }, app.config)
 
     params = {
         "client_id": conf["client_id"],
@@ -1617,8 +2264,7 @@ def google_calendar_auth_url():
 @app.route("/api/calendar/google/callback", methods=["GET"])
 def google_calendar_callback():
     """
-    Handles Google OAuth authorization callback, exchanges code for access & refresh tokens,
-    and associates credentials securely in database.
+    Handles Google OAuth authorization callback with strict HMAC state verification.
     """
     conf = get_google_config()
     code = request.args.get("code")
@@ -1633,7 +2279,13 @@ def google_calendar_callback():
     if not conf["configured"]:
         return jsonify({"error": "Google OAuth is not configured"}), 400
 
-    # Exchange authorization code for tokens securely on backend
+    state_data = verify_oauth_state(request.args.get("state", ""), app.config)
+    if not state_data or not state_data.get("user_id"):
+        return jsonify({"error": "Invalid or tampered OAuth state parameter"}), 400
+
+    user_id = state_data["user_id"]
+    return_url = state_data["redirect"]
+
     token_url = "https://oauth2.googleapis.com/token"
     data = urllib.parse.urlencode({
         "code": code,
@@ -1655,19 +2307,6 @@ def google_calendar_callback():
     expires_in = token_data.get("expires_in", 3600)
     expiry_time = datetime.fromtimestamp(datetime.now().timestamp() + expires_in, tz=timezone.utc).isoformat()
 
-    # Resolve state to link user
-    state_raw = request.args.get("state")
-    user_id = "default-user"
-    return_url = "/#maintenance-calendar"
-    if state_raw:
-        try:
-            state_data = json.loads(base64.urlsafe_b64decode(state_raw.encode()).decode())
-            user_id = state_data.get("user_id", user_id)
-            return_url = state_data.get("redirect", return_url)
-        except Exception:
-            pass
-
-    # Fetch user email from Google UserInfo
     account_email = "connected-google-calendar"
     try:
         userinfo_req = urllib.request.Request(
@@ -1703,13 +2342,14 @@ def google_calendar_callback():
 @app.route("/api/calendar/google/disconnect", methods=["POST"])
 def google_calendar_disconnect():
     """
-    Disconnects Google Calendar integration and removes tokens for the user.
+    Disconnects Google Calendar integration strictly for the authenticated user.
     """
-    auth_info = verify_request_auth()
-    user_id = auth_info.get("user_id") or request.get_json(silent=True, force=True).get("user_id", "demo-user")
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
 
     conn = get_db()
-    conn.execute("DELETE FROM calendar_integrations WHERE user_id = ? AND provider = 'google'", (user_id,))
+    conn.execute("DELETE FROM calendar_integrations WHERE user_id = ? AND provider = 'google'", (auth_info["user_id"],))
     conn.commit()
     conn.close()
     return jsonify({"success": True, "provider": "google", "status": "disconnected"}), 200
@@ -1718,12 +2358,14 @@ def google_calendar_disconnect():
 @app.route("/api/calendar/google/sync", methods=["POST"])
 def google_calendar_sync():
     """
-    Synchronizes AEGIS maintenance tasks to connected Google Calendar.
-    Enforces duplicate prevention using stable synced_calendar_events mapping.
+    Synchronizes facility maintenance tasks to the authenticated user's Google Calendar.
     """
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
     conf = get_google_config()
-    auth_info = verify_request_auth()
-    user_id = auth_info.get("user_id") or "demo-user"
+    user_id = auth_info["user_id"]
 
     conn = get_db()
     cursor = conn.execute("SELECT * FROM calendar_integrations WHERE user_id = ? AND provider = 'google'", (user_id,))
@@ -1738,63 +2380,57 @@ def google_calendar_sync():
     access_token = integration["access_token"]
     now_iso = datetime.now().isoformat()
 
-    # Fetch events to sync
-    task_cursor = conn.execute("SELECT * FROM maintenance_events WHERE status != 'cancelled'")
+    task_cursor = conn.execute(
+        "SELECT * FROM maintenance_events WHERE facility_id = ? AND status != 'cancelled'",
+        (auth_info["facility_id"],),
+    )
     tasks = [dict(r) for r in task_cursor.fetchall()]
 
     synced_count = 0
     skipped_count = 0
 
     for t in tasks:
-        # Check mapping
-        map_cur = conn.execute("SELECT * FROM synced_calendar_events WHERE user_id = ? AND provider = 'google' AND aegis_task_id = ?", (user_id, t["id"]))
-        existing_sync = map_cur.fetchone()
-
-        if existing_sync:
+        map_cur = conn.execute(
+            "SELECT * FROM synced_calendar_events WHERE user_id = ? AND provider = 'google' AND aegis_task_id = ?",
+            (user_id, t["id"]),
+        )
+        if map_cur.fetchone():
             skipped_count += 1
             continue
 
-        # Real Google Calendar API Payload
+        if not conf["configured"]:
+            continue
+
         event_payload = {
             "summary": f"AEGIS PM: {t['asset_code']} • {t['title']}",
             "description": f"Asset: {t['asset_code']}\nTechnician: {t['technician']}\nPriority: {t['priority']}\nSOP: {t['sop']}\nParts: {t['parts']}",
             "location": t["location"],
-            "start": {
-                "dateTime": f"{t['date']}T{t['start_time']}:00Z",
-                "timeZone": "UTC"
-            },
-            "end": {
-                "dateTime": f"{t['date']}T{t['end_time']}:00Z",
-                "timeZone": "UTC"
-            }
+            "start": {"dateTime": f"{t['date']}T{t['start_time']}:00Z", "timeZone": "UTC"},
+            "end": {"dateTime": f"{t['date']}T{t['end_time']}:00Z", "timeZone": "UTC"}
         }
 
-        # If configured with real live credentials, execute call
-        ext_event_id = f"gcal-{uuid.uuid4().hex[:12]}"
-        if conf["configured"]:
-            try:
-                post_data = json.dumps(event_payload).encode("utf-8")
-                api_req = urllib.request.Request(
-                    "https://www.googleapis.com/calendar/v3/calendars/primary/events",
-                    data=post_data,
-                    headers={
-                        "Authorization": f"Bearer {access_token}",
-                        "Content-Type": "application/json"
-                    },
-                    method="POST"
-                )
-                with urllib.request.urlopen(api_req, timeout=10) as resp:
-                    resp_data = json.loads(resp.read().decode("utf-8"))
-                    ext_event_id = resp_data.get("id", ext_event_id)
-            except Exception as e:
-                # API error during sync
-                print(f"   [Google Calendar Sync Error] {e}")
-
-        conn.execute("""
-            INSERT INTO synced_calendar_events (user_id, provider, aegis_task_id, external_event_id, synced_at, sync_status)
-            VALUES (?, 'google', ?, ?, ?, 'synced')
-        """, (user_id, t["id"], ext_event_id, now_iso))
-        synced_count += 1
+        try:
+            post_data = json.dumps(event_payload).encode("utf-8")
+            api_req = urllib.request.Request(
+                "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                data=post_data,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json"
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(api_req, timeout=10) as resp:
+                resp_data = json.loads(resp.read().decode("utf-8"))
+                ext_event_id = resp_data.get("id")
+            if ext_event_id:
+                conn.execute("""
+                    INSERT INTO synced_calendar_events (user_id, provider, aegis_task_id, external_event_id, synced_at, sync_status)
+                    VALUES (?, 'google', ?, ?, ?, 'synced')
+                """, (user_id, t["id"], ext_event_id, now_iso))
+                synced_count += 1
+        except Exception as e:
+            print(f"   [Google Calendar Sync Error] {e}")
 
     conn.execute("UPDATE calendar_integrations SET last_synced_at = ? WHERE user_id = ? AND provider = 'google'", (now_iso, user_id))
     conn.commit()
@@ -1813,9 +2449,12 @@ def google_calendar_sync():
 @app.route("/api/calendar/microsoft/auth-url", methods=["GET"])
 def microsoft_calendar_auth_url():
     """
-    Generates genuine Microsoft 365 / Outlook OAuth authorization URL.
-    Returns clear 400 error when unconfigured.
+    Generates Microsoft 365 / Outlook OAuth URL with HMAC-signed CSRF state.
     """
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
     conf = get_microsoft_config()
     if not conf["configured"]:
         return jsonify({
@@ -1825,12 +2464,11 @@ def microsoft_calendar_auth_url():
             "required_env_vars": conf["required_env_vars"]
         }), 400
 
-    auth_info = verify_request_auth()
-    state_payload = {
-        "user_id": auth_info.get("user_id") or "demo-user",
-        "redirect": request.args.get("return_url", "/#maintenance-calendar")
-    }
-    state = base64.urlsafe_b64encode(json.dumps(state_payload).encode()).decode()
+    state = sign_oauth_state({
+        "user_id": auth_info["user_id"],
+        "facility_id": auth_info["facility_id"],
+        "redirect": request.args.get("return_url", "/#maintenance-calendar"),
+    }, app.config)
 
     params = {
         "client_id": conf["client_id"],
@@ -1851,7 +2489,7 @@ def microsoft_calendar_auth_url():
 @app.route("/api/calendar/microsoft/callback", methods=["GET"])
 def microsoft_calendar_callback():
     """
-    Handles Microsoft Graph OAuth authorization callback.
+    Handles Microsoft Graph OAuth callback with strict HMAC state verification.
     """
     conf = get_microsoft_config()
     code = request.args.get("code")
@@ -1865,6 +2503,13 @@ def microsoft_calendar_callback():
 
     if not conf["configured"]:
         return jsonify({"error": "Microsoft OAuth is not configured"}), 400
+
+    state_data = verify_oauth_state(request.args.get("state", ""), app.config)
+    if not state_data or not state_data.get("user_id"):
+        return jsonify({"error": "Invalid or tampered OAuth state parameter"}), 400
+
+    user_id = state_data["user_id"]
+    return_url = state_data["redirect"]
 
     token_url = f"https://login.microsoftonline.com/{conf['tenant_id']}/oauth2/v2.0/token"
     data = urllib.parse.urlencode({
@@ -1886,17 +2531,6 @@ def microsoft_calendar_callback():
     refresh_token = token_data.get("refresh_token")
     expires_in = token_data.get("expires_in", 3600)
     expiry_time = datetime.fromtimestamp(datetime.now().timestamp() + expires_in, tz=timezone.utc).isoformat()
-
-    state_raw = request.args.get("state")
-    user_id = "default-user"
-    return_url = "/#maintenance-calendar"
-    if state_raw:
-        try:
-            state_data = json.loads(base64.urlsafe_b64decode(state_raw.encode()).decode())
-            user_id = state_data.get("user_id", user_id)
-            return_url = state_data.get("redirect", return_url)
-        except Exception:
-            pass
 
     account_email = "connected-microsoft-calendar"
     try:
@@ -1933,13 +2567,14 @@ def microsoft_calendar_callback():
 @app.route("/api/calendar/microsoft/disconnect", methods=["POST"])
 def microsoft_calendar_disconnect():
     """
-    Disconnects Microsoft 365 / Outlook integration.
+    Disconnects Microsoft 365 / Outlook integration strictly for the authenticated user.
     """
-    auth_info = verify_request_auth()
-    user_id = auth_info.get("user_id") or request.get_json(silent=True, force=True).get("user_id", "demo-user")
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
 
     conn = get_db()
-    conn.execute("DELETE FROM calendar_integrations WHERE user_id = ? AND provider = 'microsoft'", (user_id,))
+    conn.execute("DELETE FROM calendar_integrations WHERE user_id = ? AND provider = 'microsoft'", (auth_info["user_id"],))
     conn.commit()
     conn.close()
     return jsonify({"success": True, "provider": "microsoft", "status": "disconnected"}), 200
@@ -1948,10 +2583,14 @@ def microsoft_calendar_disconnect():
 @app.route("/api/calendar/microsoft/sync", methods=["POST"])
 def microsoft_calendar_sync():
     """
-    Synchronizes AEGIS maintenance events to connected Microsoft 365 / Outlook calendar.
+    Synchronizes facility maintenance events to the authenticated user's Microsoft 365 / Outlook calendar via Graph API.
     """
-    auth_info = verify_request_auth()
-    user_id = auth_info.get("user_id") or "demo-user"
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
+    conf = get_microsoft_config()
+    user_id = auth_info["user_id"]
 
     conn = get_db()
     cursor = conn.execute("SELECT * FROM calendar_integrations WHERE user_id = ? AND provider = 'microsoft'", (user_id,))
@@ -1963,25 +2602,61 @@ def microsoft_calendar_sync():
             "code": "NOT_CONNECTED"
         }), 400
 
+    access_token = integration["access_token"]
     now_iso = datetime.now().isoformat()
-    task_cursor = conn.execute("SELECT * FROM maintenance_events WHERE status != 'cancelled'")
+    task_cursor = conn.execute(
+        "SELECT * FROM maintenance_events WHERE facility_id = ? AND status != 'cancelled'",
+        (auth_info["facility_id"],),
+    )
     tasks = [dict(r) for r in task_cursor.fetchall()]
 
     synced_count = 0
     skipped_count = 0
 
     for t in tasks:
-        map_cur = conn.execute("SELECT * FROM synced_calendar_events WHERE user_id = ? AND provider = 'microsoft' AND aegis_task_id = ?", (user_id, t["id"]))
+        map_cur = conn.execute(
+            "SELECT * FROM synced_calendar_events WHERE user_id = ? AND provider = 'microsoft' AND aegis_task_id = ?",
+            (user_id, t["id"]),
+        )
         if map_cur.fetchone():
             skipped_count += 1
             continue
 
-        ext_event_id = f"ms-{uuid.uuid4().hex[:12]}"
-        conn.execute("""
-            INSERT INTO synced_calendar_events (user_id, provider, aegis_task_id, external_event_id, synced_at, sync_status)
-            VALUES (?, 'microsoft', ?, ?, ?, 'synced')
-        """, (user_id, t["id"], ext_event_id, now_iso))
-        synced_count += 1
+        if not conf["configured"]:
+            continue
+
+        graph_payload = {
+            "subject": f"AEGIS PM: {t['asset_code']} • {t['title']}",
+            "body": {
+                "contentType": "Text",
+                "content": f"Asset: {t['asset_code']}\nTechnician: {t['technician']}\nPriority: {t['priority']}\nSOP: {t['sop']}\nParts: {t['parts']}",
+            },
+            "location": {"displayName": t["location"]},
+            "start": {"dateTime": f"{t['date']}T{t['start_time']}:00", "timeZone": "UTC"},
+            "end": {"dateTime": f"{t['date']}T{t['end_time']}:00", "timeZone": "UTC"},
+        }
+
+        try:
+            api_req = urllib.request.Request(
+                "https://graph.microsoft.com/v1.0/me/events",
+                data=json.dumps(graph_payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(api_req, timeout=10) as resp:
+                resp_data = json.loads(resp.read().decode("utf-8"))
+                ext_event_id = resp_data.get("id")
+            if ext_event_id:
+                conn.execute("""
+                    INSERT INTO synced_calendar_events (user_id, provider, aegis_task_id, external_event_id, synced_at, sync_status)
+                    VALUES (?, 'microsoft', ?, ?, ?, 'synced')
+                """, (user_id, t["id"], ext_event_id, now_iso))
+                synced_count += 1
+        except Exception as e:
+            print(f"   [Microsoft Graph Sync Error] {e}")
 
     conn.execute("UPDATE calendar_integrations SET last_synced_at = ? WHERE user_id = ? AND provider = 'microsoft'", (now_iso, user_id))
     conn.commit()
@@ -2003,35 +2678,9 @@ def microsoft_calendar_sync():
 # ====================================================================
 
 if __name__ == "__main__":
-    import sys
-    import threading
-    import time
-
-    auto_sim = "--simulate" in sys.argv
-
     print("\n" + "=" * 60)
     print("   AEGIS Telemetry Server (Flask + SQLite)")
     print("   Listening on http://127.0.0.1:5000 (all interfaces 0.0.0.0)")
-    if auto_sim:
-        print("   Auto-Simulator: ACTIVE (streaming sensor pulses every 2s)")
-    else:
-        print("   Tip: Run with --simulate to auto-stream sensor telemetry!")
     print("=" * 60 + "\n")
-
-    if auto_sim:
-        def background_sensor_stream():
-            time.sleep(1.5)
-            from simulate_node import send_telemetry
-            cycle = 0
-            while True:
-                cycle += 1
-                fault = (cycle % 10 in [0, 1, 2])
-                try:
-                    send_telemetry(fault_mode=fault)
-                except Exception:
-                    pass
-                time.sleep(2.0)
-        t = threading.Thread(target=background_sensor_stream, daemon=True)
-        t.start()
 
     app.run(host="0.0.0.0", port=5000, debug=False)

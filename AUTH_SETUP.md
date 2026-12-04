@@ -157,16 +157,19 @@ The Flask telemetry server (`backend/app.py`) operates alongside the React front
 | `/` | GET | Monitoring / Public | Unrestricted health metadata |
 | `/api/health` | GET | Edge Gateway / Liveness | Unrestricted health status |
 | `/api/feature-docs` | GET | `feature_user` / Public | Unrestricted static documentation & design fixtures |
-| `/api/users/sync` | POST | Supabase Auth webhook / mirror | Fails closed: defaults role to `feature_user`; ignores client role elevation |
-| `/api/users` | GET | Facility Administrator | Restricts `feature_user` callers (returns 403 Forbidden) |
-| `/api/latest` | GET | Operational Console (`manager`, `technician`, `auditor`) | Restricts `feature_user` and missing facility callers (returns 403 Forbidden) |
-| `/api/history` | GET | Operational Console (`manager`, `auditor`) | Restricts `feature_user` and missing facility callers (returns 403 Forbidden) |
-| `/api/stats` | GET | Operational Console (`manager`, `auditor`) | Restricts `feature_user` and missing facility callers (returns 403 Forbidden) |
-| `/api/sensor-data` | POST | ESP32 Hardware / Wokwi Simulation | Edge telemetry ingestion. Unauthenticated in standalone local mode. |
-| `/api/public/ingest`| POST | ESP32 Hardware / Wokwi Simulation | Edge telemetry ingestion. Unauthenticated in standalone local mode. |
+| `/api/users/sync` | POST | Authenticated Supabase User | Verifies Supabase/HS256 Bearer JWT; fails closed to `feature_user`; ignores client role elevation |
+| `/api/users` | GET | Facility Administrator / Auditor | Requires verified JWT with `manager` or `auditor` role (returns 401/403 otherwise) |
+| `/api/users/assign-role` | POST | Facility Manager / Admin Secret | Requires `X-Admin-Secret` or authenticated `manager` JWT (returns 401/403 otherwise) |
+| `/api/roles/*` | GET/POST | Authenticated Users / Manager | Access requests scoped to caller's verified JWT identity; approvals require `X-Admin-Secret` or `manager` |
+| `/api/devices` | GET/POST | Facility Manager | Requires authenticated `manager` JWT; supports key rotation via `/api/devices/rotate-key` |
+| `/api/latest` | GET | Operational Console (`manager`, `technician`, `auditor`) | Requires verified JWT and assigned `facility_id` (returns 401/403 otherwise) |
+| `/api/history` | GET | Operational Console (`manager`, `technician`, `auditor`) | Requires verified JWT and assigned `facility_id` (returns 401/403 otherwise) |
+| `/api/stats` | GET | Operational Console (`manager`, `technician`, `auditor`) | Requires verified JWT and assigned `facility_id` (returns 401/403 otherwise) |
+| `/api/sensor-data` | POST | ESP32 Hardware Node | Requires valid device ingestion key (`X-Ingest-Key` or Bearer token, matching `devices.ingest_key` / `AEGIS_INGEST_KEY`) |
+| `/api/public/ingest`| POST | ESP32 Hardware Node | Requires valid device ingestion key (`X-Ingest-Key` or Bearer token, matching `devices.ingest_key` / `AEGIS_INGEST_KEY`) |
 
-### Remaining Backend Exposure & Mitigation
-1. **Edge Node Ingestion (`/api/sensor-data`):**  
-   Edge microcontrollers (ESP32 DevKit) currently push telemetry directly via HTTP POST. For production deployments with internet-facing ingress, hardware nodes should be provisioned with symmetric device ingestion keys or mutual TLS (mTLS) as defined in `drizzle/migrations/0000_create_sensor_platform.sql` (`devices.ingest_key`), rather than accepting unauthenticated POST payloads.
-2. **End-to-End Cryptographic Verification:**  
-   When running the standalone Flask server decoupled from Supabase, bearer tokens are parsed and checked against SQLite user records. In enterprise production deployments, configure Supabase JWT signature verification with the Supabase JWT secret in Flask or proxy all API requests through Supabase Edge Functions.
+### Production Security Hardening
+1. **Edge Node Ingestion (`/api/sensor-data`, `/api/public/ingest`):**  
+   Hardware nodes (ESP32 DevKit) authenticate with a device ingestion key configured via `AEGIS_INGEST_KEY` or the `devices.ingest_key` table in SQLite/Supabase. Requests missing or presenting an invalid key are rejected with `401 Unauthorized`.
+2. **Cryptographic JWT & Admin Secret Verification:**  
+   `backend/security.py` verifies `HS256` Bearer tokens against `SUPABASE_JWT_SECRET` (with cached `/auth/v1/user` verification fallback when `SUPABASE_URL` is configured). Administrative actions require either an authenticated `manager` JWT or `X-Admin-Secret` matching `AEGIS_ADMIN_SECRET`.

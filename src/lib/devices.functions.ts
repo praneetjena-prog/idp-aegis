@@ -1,4 +1,4 @@
-import { supabase } from "@/integrations/supabase/client";
+import { apiFetch } from "@/lib/api";
 
 export type DeviceCredentials = {
   deviceId: string;
@@ -7,22 +7,22 @@ export type DeviceCredentials = {
   lastSeenAt: string | null;
 };
 
-/** Returns the ESP32 node's identity and ingest key for the settings panel. */
+/**
+ * Fetches provisioned ESP32 node credentials from the authenticated Flask manager endpoint.
+ * Note: Supabase intentionally restricts `public.devices.ingest_key` via RLS to service_role only.
+ */
 export async function getDeviceCredentials(): Promise<DeviceCredentials | null> {
   try {
-    const { data } = await supabase
-      .from("devices")
-      .select("id, label, ingest_key, last_seen_at")
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    if (!data) return null;
+    const res = await apiFetch("/api/devices", { timeoutMs: 1800 });
+    if (!res || !res.ok) return null;
+    const rows = await res.json();
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const first = rows[0];
     return {
-      deviceId: data.id,
-      label: data.label,
-      ingestKey: data.ingest_key,
-      lastSeenAt: data.last_seen_at,
+      deviceId: first.id,
+      label: first.label,
+      ingestKey: first.ingest_key,
+      lastSeenAt: first.last_seen_at || null,
     };
   } catch {
     return null;

@@ -1,22 +1,46 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { apiFetch } from '@/lib/api';
+import { supabase } from '@/integrations/supabase/client';
 
 export const TelemetryChart = ({ mode = 'fault', range = '24H' }) => {
   const points = range === '1H' ? 60 : range === '24H' ? 96 : 168;
   const [historyRows, setHistoryRows] = useState(null);
+  const [historySource, setHistorySource] = useState(null);
 
   useEffect(() => {
     let active = true;
     const fetchHistory = async () => {
       try {
-        const url = window.location.port === '8080' ? '/api/history?limit=60' : 'http://127.0.0.1:5000/api/history?limit=60';
-        const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
-        if (!res.ok) return;
-        const rows = await res.json();
-        if (active && Array.isArray(rows) && rows.length >= 5) {
-          setHistoryRows(rows);
+        const res = await apiFetch('/api/history?limit=60', { timeoutMs: 1500 });
+        if (res && res.ok) {
+          const rows = await res.json();
+          if (active && Array.isArray(rows) && rows.length >= 3) {
+            setHistoryRows(rows);
+            setHistorySource('Backend SQLite Stream');
+            return;
+          }
         }
       } catch {
-        // use fallback synthetic series
+        // Fallback to Supabase cloud telemetry history
+      }
+
+      try {
+        const { data } = await supabase
+          .from('sensor_readings')
+          .select('metric, value, recorded_at')
+          .eq('metric', 'current')
+          .order('recorded_at', { ascending: false })
+          .limit(60);
+        if (active && Array.isArray(data) && data.length >= 3) {
+          const normalized = [...data].reverse().map((r) => ({
+            current: r.value,
+            status: Number(r.value) > 14.2 ? 'Alert' : 'Normal',
+          }));
+          setHistoryRows(normalized);
+          setHistorySource('Supabase Cloud Stream');
+        }
+      } catch {
+        // Offline demonstration curve
       }
     };
     fetchHistory();
@@ -25,7 +49,7 @@ export const TelemetryChart = ({ mode = 'fault', range = '24H' }) => {
   }, []);
   
   const data = useMemo(() => {
-    if (historyRows && historyRows.length >= 5) {
+    if (historyRows && historyRows.length >= 3) {
       const len = historyRows.length;
       return historyRows.map((r, i) => {
         const t = i / (len - 1);
@@ -41,13 +65,13 @@ export const TelemetryChart = ({ mode = 'fault', range = '24H' }) => {
     const arr = [];
     for (let i = 0; i < points; i++) {
       const t = i / points;
-      // Baseline: diurnal curve
       const hourFactor = Math.sin((t * Math.PI * 2) - Math.PI/2) * 0.3 + 0.7;
       const baseline = 8 + hourFactor * 4 + Math.sin(t * 20) * 0.3;
-      let actual = baseline + (Math.random() - 0.5) * 0.6;
+      const ripple = Math.sin(t * 37) * 0.22 + Math.cos(t * 19) * 0.12;
+      let actual = baseline + ripple;
       if (mode === 'fault' && t > 0.35 && t < 0.75) {
         const faultIntensity = t < 0.45 ? (t - 0.35) * 10 : 1;
-        actual += faultIntensity * (2 + Math.sin(t*30)*0.5) + (t > 0.5 ? 1.5 : 0);
+        actual += faultIntensity * (2 + Math.sin(t * 30) * 0.5) + (t > 0.5 ? 1.5 : 0);
       }
       arr.push({ baseline, actual, t });
     }
@@ -136,7 +160,7 @@ export const TelemetryChart = ({ mode = 'fault', range = '24H' }) => {
         <span>•</span>
         <span>Sampling: {range} @ {range==='1H' ? '1m' : range==='24H' ? '15m' : '1h'} interval</span>
         <span>•</span>
-        <span>Source: {historyRows ? 'Backend SQLite Stream' : 'Seasonal Model 94%'}</span>
+        <span>Source: {historyRows ? (historySource || 'Live Telemetry DB') : 'Seasonal Model 94%'}</span>
       </div>
     </div>
   );

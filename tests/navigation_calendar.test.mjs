@@ -66,17 +66,17 @@ test("Sidebar IA conforms strictly to 4 categories and consolidated destinations
   );
 });
 
-test("TopHeader has clock and redundant utility icons removed, AEGIS shield toggle present", () => {
+test("TopHeader has clock and redundant utility icons removed, mobile menu toggle present without shield icon", () => {
   const headerPath = path.join(ROOT_DIR, "src", "components", "layout", "TopHeader.jsx");
   const headerContent = fs.readFileSync(headerPath, "utf8");
 
-  // Shield icon toggle with aria-label
+  // Navigation toggle with aria-label and no Shield icon beside AEGIS brand
   assert.match(
     headerContent,
     /aria-label=["']Toggle navigation["']/,
     'TopHeader must have navigation toggle with aria-label="Toggle navigation"',
   );
-  assert.match(headerContent, /Shield/, "TopHeader toggle button must use Shield icon");
+  assert.doesNotMatch(headerContent, /\bShield\b/, "TopHeader must not render a Shield icon beside AEGIS");
 
   // Clock completely removed
   assert.doesNotMatch(

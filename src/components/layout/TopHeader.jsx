@@ -1,6 +1,6 @@
 import React from 'react';
 import { 
-  Shield, 
+  Menu, 
   MapPin, 
   AlertTriangle, 
   CheckCircle2 
@@ -9,7 +9,7 @@ import { UserRoleDropdown } from './UserRoleDropdown';
 
 /**
  * Compact, responsive top application bar for AEGIS.
- * - Shield-based navigation toggle (replaces hamburger menu)
+ * - Mobile drawer navigation toggle (Menu icon, hidden on md+ where SideRail is persistent)
  * - Brand identity & facility location
  * - Real-time SCADA / simulation status & health condition pill
  * - Scenario switcher (Normal baseline vs Fault anomaly)
@@ -44,17 +44,17 @@ export const TopHeader = React.memo(({
   return (
     <header className="sticky top-0 z-40 bg-[#FFFFFF] dark:bg-[#141B22] border-b border-[#D2C9BA] dark:border-[#2C3847] shadow-xs select-none">
       <div className="h-14 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
-        {/* Left: Shield Navigation Toggle + AEGIS Brand + Facility Context */}
+        {/* Left: Mobile Drawer Toggle + AEGIS Brand + Facility Context */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* AEGIS Shield Navigation Toggle Button (Accessible, high contrast, replaces hamburger) */}
+          {/* Mobile-only navigation drawer toggle (hidden on md+ where SideRail handles navigation) */}
           <button
             type="button"
             onClick={onToggleNavigation}
             title="Toggle navigation"
             aria-label="Toggle navigation"
-            className="flex w-9 h-9 items-center justify-center rounded-lg border border-[#2C6E9B]/40 bg-[#2C6E9B]/10 hover:bg-[#2C6E9B] text-[#2C6E9B] hover:text-white dark:bg-[#2C6E9B]/20 dark:text-[#58A6FF] dark:hover:bg-[#2C6E9B] dark:hover:text-white focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#2C6E9B] transition-all cursor-pointer shadow-xs"
+            className="flex md:hidden w-8 h-8 items-center justify-center rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] bg-[#FAF8F4] dark:bg-[#1A222B] hover:border-[#2C6E9B] text-[#554D42] dark:text-[#C5BCAD] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#2C6E9B] transition-colors cursor-pointer"
           >
-            <Shield size={18} className="transition-transform group-hover:scale-105" />
+            <Menu size={17} />
           </button>
 
           {/* AEGIS Brand Identity */}

@@ -1,6 +1,5 @@
 import React, { useEffect } from 'react';
 import { 
-  Shield, 
   Radio, 
   Gauge, 
   Settings, 
@@ -229,9 +228,9 @@ export const SideRail = React.memo(({
               onClick={onToggleExpand}
               title="Expand sidebar navigation"
               aria-label="Expand sidebar navigation"
-              className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center shadow-xs hover:bg-[#255C83] transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] bg-white dark:bg-[#1A222B] text-[#554D42] dark:text-[#C5BCAD] flex items-center justify-center shadow-xs hover:border-[#2C6E9B] hover:text-[#2C6E9B] transition-colors cursor-pointer"
             >
-              <Shield size={16} />
+              <ChevronRight size={16} />
             </button>
           )}
         </div>

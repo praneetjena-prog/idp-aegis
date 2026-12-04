@@ -192,17 +192,12 @@ export const SideRail = React.memo(({
         }`}>
           {isExpandedState ? (
             <>
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold shadow-xs shrink-0">
-                  <Shield size={16} />
+              <div className="min-w-0">
+                <div className="font-display text-[14px] font-bold text-[#1F2933] dark:text-[#FAF8F4] tracking-tight leading-none">
+                  AEGIS
                 </div>
-                <div className="min-w-0">
-                  <div className="font-display text-[14px] font-bold text-[#1F2933] dark:text-[#FAF8F4] tracking-tight leading-none">
-                    AEGIS
-                  </div>
-                  <div className="font-mono text-[9px] uppercase tracking-wider text-[#8A8175] mt-1 font-semibold truncate">
-                    Facility Intel
-                  </div>
+                <div className="font-mono text-[9px] uppercase tracking-wider text-[#8A8175] mt-1 font-semibold truncate">
+                  Facility Intel
                 </div>
               </div>
 

@@ -40,23 +40,18 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
       <header className="sticky top-0 z-50 bg-[#FAF8F4]/95 dark:bg-[#141B22]/95 backdrop-blur-md border-b border-[#D2C9BA] dark:border-[#2C3847]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           
-          {/* Logo & Platform Name */}
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#2C6E9B] text-white flex items-center justify-center font-mono font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none">
-              <Shield size={18} />
+          {/* Platform Name */}
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-display text-[16px] font-bold tracking-tight text-[#1F2933] dark:text-[#FAF8F4]">
+                AEGIS
+              </span>
+              <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[#6E6558]/15 text-[#6E6558] dark:text-[#A0988A] font-bold uppercase border border-[#6E6558]/30">
+                Feature Explorer
+              </span>
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-display text-[16px] font-bold tracking-tight text-[#1F2933] dark:text-[#FAF8F4]">
-                  AEGIS
-                </span>
-                <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[#6E6558]/15 text-[#6E6558] dark:text-[#A0988A] font-bold uppercase border border-[#6E6558]/30">
-                  Feature Explorer
-                </span>
-              </div>
-              <div className="font-mono text-[10px] text-[#8A8175] hidden sm:block">
-                Open Facility Intelligence • Architectural Tour & Reference
-              </div>
+            <div className="font-mono text-[10px] text-[#8A8175] hidden sm:block">
+              Open Facility Intelligence • Architectural Tour & Reference
             </div>
           </div>
 
@@ -412,14 +407,9 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
       {/* 8. Feature Explorer Footer */}
       <footer className="mt-16 bg-[#141B22] text-[#A0988A] py-10 border-t border-[#2C3847] font-mono text-[11px]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6">
-          <div className="flex items-center gap-3">
-            <div className="w-7 h-7 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold">
-              <Shield size={14} />
-            </div>
-            <div>
-              <div className="font-display text-[13px] font-bold text-white">AEGIS</div>
-              <div className="text-[10px]">Open Source Facility Intelligence • MIT License</div>
-            </div>
+          <div>
+            <div className="font-display text-[13px] font-bold text-white">AEGIS</div>
+            <div className="text-[10px]">Open Source Facility Intelligence • MIT License</div>
           </div>
 
           <div className="flex items-center gap-4 text-[10px] text-[#8A8175]">

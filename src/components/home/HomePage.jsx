@@ -24,9 +24,10 @@ import {
   Sparkles,
   Waves,
   Thermometer,
-  Volume2
+  Volume2,
+  Database
 } from 'lucide-react';
-import { useAuth, ROLES } from '../../context/AuthContext';
+import { useAuth } from '../../context/AuthContext';
 import { GoogleIcon } from '../auth/GoogleSignInModal';
 import { UserRoleDropdown } from '../layout/UserRoleDropdown';
 
@@ -168,7 +169,7 @@ export function HomePage({
               onClick={(e) => scrollToSection(e, 'roles')} 
               className="hover:text-[#1F2933] dark:hover:text-[#FAF8F4] transition-colors cursor-pointer"
             >
-              Roles (RBAC)
+              Access Security
             </button>
             <button 
               type="button" 
@@ -484,85 +485,80 @@ export function HomePage({
         </div>
       </section>
 
-      {/* 5. Role-Based Access Control (RBAC) Section */}
+      {/* 5. Isolated Access Security Architecture (Role-Blind Public Summary) */}
       <section id="roles" className="py-16 sm:py-20 bg-[#FAF8F4] dark:bg-[#141B22] border-t border-b border-[#E6E0D6] dark:border-[#2C3847] scroll-mt-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl mb-12">
+          <div className="max-w-3xl mb-10">
             <div className="font-mono text-[10px] uppercase tracking-wider font-bold text-[#8A8175] mb-2">
-              Role-Based Access Control
+              Fail-Closed Facility Isolation
             </div>
             <h2 className="font-display text-[28px] sm:text-[36px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
-              3 Dedicated Facility Roles
+              Zero-Leakage Access Control
             </h2>
             <p className="mt-2 text-[14px] text-[#6E6558] dark:text-[#A0988A] leading-relaxed">
-              When entering the console with your Google Account, Aegis adapts its interface and workflows to your operational responsibility.
+              Every authenticated session resolves strictly against database-verified permissions. Users only see their own workspace; internal directories and cross-role assignments remain hidden unless explicitly permitted by your facility authority.
             </p>
           </div>
 
           <div className="grid md:grid-cols-3 gap-6">
-            {Object.values(ROLES).filter((r) => r.id !== 'feature_user').map((r) => {
-              const icons = {
-                technician: Wrench,
-                manager: BarChart3,
-                auditor: Microscope
-              };
-              const RoleIcon = icons[r.id] || Shield;
-
-              return (
-                <div 
-                  key={r.id} 
-                  className="p-6 rounded-2xl bg-white dark:bg-[#1A222B] border-2 border-[#E6E0D6] dark:border-[#2C3847] flex flex-col justify-between shadow-sm"
-                >
-                  <div>
-                    <div className="flex items-center justify-between mb-4">
-                      <div 
-                        className="w-10 h-10 rounded-xl flex items-center justify-center text-white"
-                        style={{ backgroundColor: r.color }}
-                      >
-                        <RoleIcon size={20} />
-                      </div>
-                      <span className={`font-mono text-[9px] font-bold uppercase px-2 py-0.5 rounded border ${r.badgeClass}`}>
-                        {r.badge}
-                      </span>
-                    </div>
-
-                    <h3 className="font-display text-[18px] font-bold text-[#1F2933] dark:text-[#FAF8F4] mb-2">
-                      {r.name}
-                    </h3>
-                    <p className="text-[12px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed mb-4">
-                      {r.description}
-                    </p>
-
-                    <div className="space-y-2 pt-3 border-t border-[#E6E0D6] dark:border-[#2C3847]">
-                      <div className="font-mono text-[9px] uppercase tracking-wider font-bold text-[#8A8175]">
-                        Core Responsibilities:
-                      </div>
-                      {r.responsibilities.map((resp, i) => (
-                        <div key={i} className="flex items-start gap-2 font-mono text-[10px] text-[#6E6558] dark:text-[#A0988A]">
-                          <span className="text-[#2C6E9B] mt-0.5">•</span>
-                          <span>{resp}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isAuthenticated) {
-                        openSignInModal('console');
-                      } else {
-                        handleLaunchConsole('console');
-                      }
-                    }}
-                    className="mt-6 w-full py-2 px-3 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] bg-[#FAF8F4] dark:bg-[#141B22] text-[#1F2933] dark:text-[#FAF8F4] font-display text-[12px] font-bold hover:bg-[#2C6E9B] hover:text-white hover:border-[#2C6E9B] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <span>{isAuthenticated ? 'Enter Console' : 'Sign in with Google'}</span>
-                    <ArrowRight size={13} />
-                  </button>
+            <div className="p-6 rounded-2xl bg-white dark:bg-[#1A222B] border-2 border-[#E6E0D6] dark:border-[#2C3847] flex flex-col justify-between shadow-sm">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-[#2C6E9B] text-white flex items-center justify-center mb-4">
+                  <Shield size={20} />
                 </div>
-              );
-            })}
+                <h3 className="font-display text-[17px] font-bold text-[#1F2933] dark:text-[#FAF8F4] mb-2">
+                  Strict Scope Isolation
+                </h3>
+                <p className="text-[12px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed">
+                  Authenticated accounts view only the operational modules bound to their own verified profile and assigned facility ID.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 rounded-2xl bg-white dark:bg-[#1A222B] border-2 border-[#E6E0D6] dark:border-[#2C3847] flex flex-col justify-between shadow-sm">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-[#2E7D5B] text-white flex items-center justify-center mb-4">
+                  <Lock size={20} />
+                </div>
+                <h3 className="font-display text-[17px] font-bold text-[#1F2933] dark:text-[#FAF8F4] mb-2">
+                  Default-Locked Requests
+                </h3>
+                <p className="text-[12px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed">
+                  Cross-role elevation and workspace requests stay disabled by default until explicitly unlocked and time-bounded at the backend layer.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 rounded-2xl bg-white dark:bg-[#1A222B] border-2 border-[#E6E0D6] dark:border-[#2C3847] flex flex-col justify-between shadow-sm">
+              <div>
+                <div className="w-10 h-10 rounded-xl bg-[#B07B1C] text-white flex items-center justify-center mb-4">
+                  <Database size={20} />
+                </div>
+                <h3 className="font-display text-[17px] font-bold text-[#1F2933] dark:text-[#FAF8F4] mb-2">
+                  Audited DB Enforcement
+                </h3>
+                <p className="text-[12px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed">
+                  Postgres Row-Level Security and API middleware validate every token and expiration timestamp before returning facility telemetry.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-8">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isAuthenticated) {
+                  openSignInModal('console');
+                } else {
+                  handleLaunchConsole('console');
+                }
+              }}
+              className="py-2.5 px-5 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#2C6E9B] text-white font-display text-[13px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] hover:bg-[#245b80] transition-all inline-flex items-center gap-2 cursor-pointer"
+            >
+              <span>{isAuthenticated ? 'Enter Assigned Workspace' : 'Sign in with Google'}</span>
+              <ArrowRight size={14} />
+            </button>
           </div>
         </div>
       </section>

@@ -153,27 +153,37 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
     def test_facility_authorized_user_allowed_operational_endpoints(self):
         tech_token = self._provision_user("uid-tech-ops", "tech.ops@facility.org", "technician", "FACILITY-01")
         mgr_token = self._provision_user("uid-mgr-ops", "mgr.ops@facility.org", "manager", "FACILITY-01")
+        admin_token = self._provision_user("uid-admin-ops", "admin.ops@facility.org", "admin", "FACILITY-01")
 
         for ep in ["/api/latest", "/api/history", "/api/stats"]:
             res = self.client.get(ep, headers={"Authorization": f"Bearer {tech_token}"})
             self.assertEqual(res.status_code, 200, f"Technician should access {ep}")
 
+        # Operations Manager & Technician are strictly role-isolated and cannot view user rosters
         self.assertEqual(self.client.get("/api/users", headers={"Authorization": f"Bearer {tech_token}"}).status_code, 403)
-        self.assertEqual(self.client.get("/api/users", headers={"Authorization": f"Bearer {mgr_token}"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/users", headers={"Authorization": f"Bearer {mgr_token}"}).status_code, 403)
+        self.assertEqual(self.client.get("/api/users", headers={"Authorization": f"Bearer {admin_token}"}).status_code, 200)
 
-    def test_admin_endpoints_fail_closed_without_secret_or_manager(self):
+    def test_admin_endpoints_fail_closed_without_secret_or_admin(self):
         tech_token = self._provision_user("uid-tech-nonadmin", "tech.na@facility.org", "technician", "FACILITY-01")
+        mgr_token = self._provision_user("uid-mgr-nonadmin", "mgr.na@facility.org", "manager", "FACILITY-01")
 
         for method, path, payload in [
             ("POST", "/api/users/assign-role", {"email": "x@y.com", "role": "manager"}),
             ("GET", "/api/roles/requests", None),
             ("POST", "/api/roles/approve-request", {"email": "x@y.com", "action": "approve"}),
+            ("GET", "/api/admin/users", None),
+            ("GET", "/api/admin/audit-logs", None),
+            ("GET", "/api/admin/overview", None),
         ]:
             unauth = self.client.open(path, method=method, json=payload)
             self.assertEqual(unauth.status_code, 401, f"{method} {path} should require auth")
 
-            non_mgr = self.client.open(path, method=method, headers={"Authorization": f"Bearer {tech_token}"}, json=payload)
-            self.assertEqual(non_mgr.status_code, 403, f"{method} {path} should deny technician")
+            non_admin_tech = self.client.open(path, method=method, headers={"Authorization": f"Bearer {tech_token}"}, json=payload)
+            self.assertEqual(non_admin_tech.status_code, 403, f"{method} {path} should deny technician")
+
+            non_admin_mgr = self.client.open(path, method=method, headers={"Authorization": f"Bearer {mgr_token}"}, json=payload)
+            self.assertEqual(non_admin_mgr.status_code, 403, f"{method} {path} should deny Operations Manager")
 
             wrong_secret = self.client.open(path, method=method, headers={"X-Admin-Secret": "wrong-secret"}, json=payload)
             self.assertEqual(wrong_secret.status_code, 401)
@@ -204,9 +214,39 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
 
     def test_request_role_access_status_and_withdraw(self):
         email = "applicant.one@example.com"
-        token = make_jwt(sub="uid-applicant-1", email=email)
+        uid = "uid-applicant-1"
+        token = make_jwt(sub=uid, email=email)
         other_token = make_jwt(sub="uid-applicant-2", email="other.person@example.com")
 
+        # Sync user cleanly (defaults to feature_user with requestable_roles = [])
+        self.client.post("/api/users/sync", headers={"Authorization": f"Bearer {token}"}, json={"email": email})
+
+        # Disabled by default until Admin permits the requested role
+        blocked_res = self.client.post(
+            "/api/roles/request-access",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"role": "technician", "facility_id": "FACILITY-01"},
+        )
+        self.assertEqual(blocked_res.status_code, 403)
+        self.assertEqual(blocked_res.get_json()["code"], "REQUEST_NOT_PERMITTED")
+
+        # Admin explicitly unlocks 'technician' request permission for this applicant
+        unlock_res = self.client.post(
+            f"/api/admin/users/{uid}/requestable-roles",
+            headers={"X-Admin-Secret": TEST_ADMIN_SECRET},
+            json={"requestable_roles": ["technician"]},
+        )
+        self.assertEqual(unlock_res.status_code, 200)
+
+        # Unpermitted role still fails closed (403)
+        still_blocked = self.client.post(
+            "/api/roles/request-access",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"role": "manager", "facility_id": "FACILITY-01"},
+        )
+        self.assertEqual(still_blocked.status_code, 403)
+
+        # Permitted role succeeds (201)
         req_res = self.client.post(
             "/api/roles/request-access",
             headers={"Authorization": f"Bearer {token}"},
@@ -241,10 +281,17 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
         self.assertEqual(wd_res.get_json()["request_status"], "withdrawn")
 
     def test_get_and_approve_or_reject_role_request(self):
-        mgr_token = self._provision_user("uid-mgr-gov", "mgr.gov@facility.org", "manager", "FACILITY-01")
+        admin_token = self._provision_user("uid-admin-gov", "admin.gov@facility.org", "admin", "FACILITY-01")
 
         approve_email = "approve.target@example.com"
-        approve_token = make_jwt(sub="uid-approve-1", email=approve_email)
+        approve_uid = "uid-approve-1"
+        approve_token = make_jwt(sub=approve_uid, email=approve_email)
+        self.client.post("/api/users/sync", headers={"Authorization": f"Bearer {approve_token}"}, json={"email": approve_email})
+        self.client.post(
+            f"/api/admin/users/{approve_uid}/requestable-roles",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"requestable_roles": ["technician"]},
+        )
         self.client.post(
             "/api/roles/request-access",
             headers={"Authorization": f"Bearer {approve_token}"},
@@ -252,7 +299,14 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
         )
 
         reject_email = "reject.target@example.com"
-        reject_token = make_jwt(sub="uid-reject-1", email=reject_email)
+        reject_uid = "uid-reject-1"
+        reject_token = make_jwt(sub=reject_uid, email=reject_email)
+        self.client.post("/api/users/sync", headers={"Authorization": f"Bearer {reject_token}"}, json={"email": reject_email})
+        self.client.post(
+            f"/api/admin/users/{reject_uid}/requestable-roles",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"requestable_roles": ["manager"]},
+        )
         self.client.post(
             "/api/roles/request-access",
             headers={"Authorization": f"Bearer {reject_token}"},
@@ -261,7 +315,7 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
 
         pending_list = self.client.get(
             "/api/roles/requests?status=pending",
-            headers={"Authorization": f"Bearer {mgr_token}"},
+            headers={"Authorization": f"Bearer {admin_token}"},
         )
         self.assertEqual(pending_list.status_code, 200)
         emails = {r["email"] for r in pending_list.get_json()}
@@ -270,21 +324,142 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
 
         app_res = self.client.post(
             "/api/roles/approve-request",
-            headers={"Authorization": f"Bearer {mgr_token}"},
-            json={"email": approve_email, "action": "approve"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"email": approve_email, "action": "approve", "duration_type": "24h"},
         )
         self.assertEqual(app_res.status_code, 200)
         self.assertEqual(app_res.get_json()["request_status"], "approved")
         self.assertEqual(app_res.get_json()["role"], "technician")
+        self.assertIsNotNone(app_res.get_json()["expires_at"])
 
         rej_res = self.client.post(
             "/api/roles/approve-request",
-            headers={"Authorization": f"Bearer {mgr_token}"},
+            headers={"Authorization": f"Bearer {admin_token}"},
             json={"email": reject_email, "action": "reject"},
         )
         self.assertEqual(rej_res.status_code, 200)
         self.assertEqual(rej_res.get_json()["request_status"], "rejected")
         self.assertEqual(rej_res.get_json()["role"], "feature_user")
+
+        # Audit log records both approval and denial without exposing any developer data
+        logs_res = self.client.get("/api/admin/audit-logs", headers={"Authorization": f"Bearer {admin_token}"})
+        self.assertEqual(logs_res.status_code, 200)
+        actions_by_target = {(l["target_email"], l["action"]) for l in logs_res.get_json()}
+        self.assertIn((approve_email, "approved"), actions_by_target)
+        self.assertIn((reject_email, "rejected"), actions_by_target)
+
+    def test_multi_role_switching_and_expired_grant_pruning(self):
+        admin_token = self._provision_user("uid-admin-grant", "admin.grant@facility.org", "admin", "FACILITY-01")
+        staff_token = self._provision_user("uid-staff-multi", "staff.multi@facility.org", "technician", "FACILITY-01")
+
+        # Initially cannot switch to manager
+        deny_sw = self.client.post(
+            "/api/users/switch-active-role",
+            headers={"Authorization": f"Bearer {staff_token}"},
+            json={"role": "manager"},
+        )
+        self.assertEqual(deny_sw.status_code, 403)
+
+        # Admin grants temporary 7d manager role in addition to technician primary
+        grant_res = self.client.post(
+            "/api/admin/users/uid-staff-multi/grants",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"action": "add_grant", "role": "manager", "duration_type": "7d", "facility_id": "FACILITY-01"},
+        )
+        self.assertEqual(grant_res.status_code, 200)
+
+        # User can switch active role to manager and invoke manager-only routes
+        ok_sw = self.client.post(
+            "/api/users/switch-active-role",
+            headers={"Authorization": f"Bearer {staff_token}"},
+            json={"role": "manager"},
+        )
+        self.assertEqual(ok_sw.status_code, 200)
+        self.assertEqual(self.client.get("/api/devices", headers={"Authorization": f"Bearer {staff_token}"}).status_code, 200)
+
+        # Simulate expired grant directly in SQLite -> user automatically loses manager privileges
+        conn = app_module.get_db()
+        conn.execute(
+            "UPDATE users SET granted_roles = ? WHERE id = ?",
+            (json.dumps([{"role": "manager", "expires_at": "2020-01-01T00:00:00+00:00"}]), "uid-staff-multi"),
+        )
+        conn.commit()
+        conn.close()
+
+        self.assertEqual(self.client.get("/api/devices", headers={"Authorization": f"Bearer {staff_token}"}).status_code, 403)
+
+    def test_developer_isolation_and_complete_invisibility_from_admin(self):
+        admin_token = self._provision_user("uid-admin-blind", "admin.blind@facility.org", "admin", "FACILITY-01")
+        dev_email = "ops.dev@internal.team"
+        dev_uid = "uid-dev-hidden"
+        dev_token = self._provision_user(dev_uid, dev_email, "developer", None)
+        mgr_token = self._provision_user("uid-mgr-scope", "mgr.scope@facility.org", "manager", "FACILITY-01")
+
+        # Admin listings & overview & logs NEVER expose developer
+        for ep in ["/api/users", "/api/admin/users", "/api/roles/requests", "/api/admin/audit-logs"]:
+            res = self.client.get(ep, headers={"Authorization": f"Bearer {admin_token}"})
+            self.assertEqual(res.status_code, 200)
+            serialized = json.dumps(res.get_json())
+            self.assertNotIn(dev_email, serialized)
+            self.assertNotIn("developer", serialized.lower())
+
+        # Admin probing or mutating developer is rejected uniformly (403)
+        self.assertEqual(
+            self.client.post(
+                "/api/users/assign-role",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"email": "newdev@internal.team", "role": "developer"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/admin/users/{dev_uid}/requestable-roles",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"requestable_roles": ["technician"]},
+            ).status_code,
+            403,
+        )
+        req_status = self.client.get(
+            f"/api/roles/request-status?email={dev_email}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(req_status.status_code, 200)
+        self.assertFalse(req_status.get_json()["has_request"])
+
+        # Developer has ZERO routine access to facility SCADA/CMMS/calendar/Admin routes
+        for ep in ["/api/latest", "/api/history", "/api/stats", "/api/work-orders", "/api/calendar/events", "/api/devices", "/api/users", "/api/admin/overview"]:
+            self.assertEqual(
+                self.client.get(ep, headers={"Authorization": f"Bearer {dev_token}"}).status_code,
+                403,
+                f"Developer must be denied on {ep}",
+            )
+
+        # Developer CAN access server maintenance endpoints; Admin and Manager CANNOT
+        self.assertEqual(self.client.get("/api/developer/status", headers={"Authorization": f"Bearer {dev_token}"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/developer/maintenance-check", headers={"Authorization": f"Bearer {dev_token}"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/developer/status", headers={"Authorization": f"Bearer {admin_token}"}).status_code, 403)
+        self.assertEqual(self.client.get("/api/developer/status", headers={"Authorization": f"Bearer {mgr_token}"}).status_code, 403)
+
+        # DB-granted full-access developer can switch into Admin & Operations Manager while remaining hidden from Admin rosters
+        owner_uid = "uid-dev-owner"
+        owner_email = "owner.dev@internal.team"
+        owner_token = self._provision_user(owner_uid, owner_email, "developer", "FACILITY-01")
+        conn = app_module.get_db()
+        conn.execute(
+            "UPDATE users SET granted_roles = ?, active_role = ? WHERE id = ?",
+            (json.dumps([{"role": r, "expires_at": None} for r in ["manager", "admin", "technician", "auditor"]]), "manager", owner_uid),
+        )
+        conn.commit()
+        conn.close()
+
+        # Owner acts as Operations Manager on facility routes
+        self.assertEqual(self.client.get("/api/latest", headers={"Authorization": f"Bearer {owner_token}"}).status_code, 200)
+        # Switch to Admin -> accesses Admin routes, still invisible to peer Admin
+        self.assertEqual(self.client.post("/api/users/switch-active-role", headers={"Authorization": f"Bearer {owner_token}"}, json={"role": "admin"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/overview", headers={"Authorization": f"Bearer {owner_token}"}).status_code, 200)
+        peer_admin_users = self.client.get("/api/admin/users", headers={"Authorization": f"Bearer {admin_token}"})
+        self.assertNotIn(owner_email, json.dumps(peer_admin_users.get_json()))
 
     def test_device_ingest_authentication_and_key_rotation(self):
         payload = {

@@ -139,37 +139,136 @@ export type Database = {
       };
       profiles: {
         Row: {
+          active_role: string | null;
           avatar_url: string | null;
           created_at: string;
           email: string;
           facility_id: string | null;
           full_name: string | null;
+          granted_roles: Json;
           id: string;
           last_sign_in_at: string | null;
+          requestable_roles: Json;
           role: string;
           updated_at: string;
         };
         Insert: {
+          active_role?: string | null;
           avatar_url?: string | null;
           created_at?: string;
           email: string;
           facility_id?: string | null;
           full_name?: string | null;
+          granted_roles?: Json;
           id: string;
           last_sign_in_at?: string | null;
+          requestable_roles?: Json;
           role?: string;
           updated_at?: string;
         };
         Update: {
+          active_role?: string | null;
           avatar_url?: string | null;
           created_at?: string;
           email?: string;
           facility_id?: string | null;
           full_name?: string | null;
+          granted_roles?: Json;
           id?: string;
           last_sign_in_at?: string | null;
+          requestable_roles?: Json;
           role?: string;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      role_audit_logs: {
+        Row: {
+          action: string;
+          actor_email: string;
+          actor_id: string | null;
+          created_at: string;
+          details: Json;
+          duration_type: string | null;
+          expires_at: string | null;
+          facility_id: string | null;
+          id: number;
+          target_email: string;
+          target_role: string;
+          target_user_id: string | null;
+        };
+        Insert: {
+          action: string;
+          actor_email: string;
+          actor_id?: string | null;
+          created_at?: string;
+          details?: Json;
+          duration_type?: string | null;
+          expires_at?: string | null;
+          facility_id?: string | null;
+          id?: number;
+          target_email: string;
+          target_role: string;
+          target_user_id?: string | null;
+        };
+        Update: {
+          action?: string;
+          actor_email?: string;
+          actor_id?: string | null;
+          created_at?: string;
+          details?: Json;
+          duration_type?: string | null;
+          expires_at?: string | null;
+          facility_id?: string | null;
+          id?: number;
+          target_email?: string;
+          target_role?: string;
+          target_user_id?: string | null;
+        };
+        Relationships: [];
+      };
+      role_requests: {
+        Row: {
+          created_at: string;
+          email: string;
+          expires_at: string | null;
+          facility_id: string;
+          id: number;
+          name: string | null;
+          requested_duration: string;
+          requested_role: string;
+          reviewed_at: string | null;
+          reviewed_by: string | null;
+          status: string;
+          user_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          email: string;
+          expires_at?: string | null;
+          facility_id?: string;
+          id?: number;
+          name?: string | null;
+          requested_duration?: string;
+          requested_role: string;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: string;
+          user_id: string;
+        };
+        Update: {
+          created_at?: string;
+          email?: string;
+          expires_at?: string | null;
+          facility_id?: string;
+          id?: number;
+          name?: string | null;
+          requested_duration?: string;
+          requested_role?: string;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: string;
+          user_id?: string;
         };
         Relationships: [];
       };
@@ -255,7 +354,53 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
-      [_ in never]: never;
+      admin_manage_role_grant: {
+        Args: {
+          p_action: string;
+          p_duration_type?: string;
+          p_expires_at?: string | null;
+          p_facility_id?: string;
+          p_role: string;
+          p_target_user_id: string;
+        };
+        Returns: Json;
+      };
+      admin_review_role_request: {
+        Args: {
+          p_action: string;
+          p_as_additional_grant?: boolean;
+          p_duration_type?: string;
+          p_expires_at?: string | null;
+          p_facility_id?: string | null;
+          p_request_id: number;
+        };
+        Returns: Json;
+      };
+      admin_set_requestable_roles: {
+        Args: {
+          p_requestable_roles: string[];
+          p_target_user_id: string;
+        };
+        Returns: Json;
+      };
+      submit_role_request: {
+        Args: {
+          p_facility_id?: string;
+          p_requested_duration?: string;
+          p_requested_role: string;
+        };
+        Returns: Json;
+      };
+      switch_active_role: {
+        Args: {
+          p_target_role: string;
+        };
+        Returns: Json;
+      };
+      withdraw_role_request: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
     };
     Enums: {
       [_ in never]: never;

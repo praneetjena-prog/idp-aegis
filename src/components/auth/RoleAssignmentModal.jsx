@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Shield, 
   X, 
@@ -9,7 +9,7 @@ import {
   Microscope, 
   Building2, 
   AlertCircle,
-  ArrowRight,
+  Lock,
   Clock,
   Send
 } from 'lucide-react';
@@ -18,15 +18,28 @@ import { useAuth } from '../../context/AuthContext';
 export function RoleAssignmentModal({ open, onClose }) {
   const { user, requestRoleAccess, pendingRequest, cancelRoleRequest, roleConfig } = useAuth();
 
-  const [selectedRole, setSelectedRole] = useState(pendingRequest?.role || 'technician');
-  const [facilityId, setFacilityId] = useState(pendingRequest?.facilityId || 'FACILITY-01');
+  const requestableIds = Array.isArray(user?.requestableRoles) ? user.requestableRoles : [];
+  const [selectedRole, setSelectedRole] = useState(pendingRequest?.role || requestableIds[0] || '');
+  const [facilityId, setFacilityId] = useState(pendingRequest?.facilityId || user?.facility_id || 'FACILITY-01');
+  const [duration, setDuration] = useState(pendingRequest?.duration || 'permanent');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [successMessage, setSuccessMessage] = useState(null);
 
+  useEffect(() => {
+    const allowed = Array.isArray(user?.requestableRoles) ? user.requestableRoles : [];
+    if (pendingRequest?.role && allowed.includes(pendingRequest.role)) {
+      setSelectedRole(pendingRequest.role);
+    } else if (allowed.length > 0 && !allowed.includes(selectedRole)) {
+      setSelectedRole(allowed[0]);
+    } else if (allowed.length === 0) {
+      setSelectedRole('');
+    }
+  }, [user?.requestableRoles, pendingRequest?.role]);
+
   if (!open || !user) return null;
 
-  const roleOptions = [
+  const allRoleOptions = [
     {
       id: 'technician',
       name: 'Field Technician',
@@ -62,9 +75,12 @@ export function RoleAssignmentModal({ open, onClose }) {
     }
   ];
 
+  // Role blindness rule: expose ONLY roles explicitly unlocked by Admin for this specific user
+  const roleOptions = allRoleOptions.filter((opt) => requestableIds.includes(opt.id));
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (loading) return;
+    if (loading || roleOptions.length === 0 || !selectedRole) return;
 
     setLoading(true);
     setError(null);
@@ -76,7 +92,8 @@ export function RoleAssignmentModal({ open, onClose }) {
         id: user.id,
         name: user.name,
         role: selectedRole,
-        facilityId: facilityId
+        facilityId: facilityId,
+        duration: duration
       });
 
       setSuccessMessage(res?.message || `Access request for '${selectedRole}' submitted to backend for administrator verification.`);
@@ -174,76 +191,101 @@ export function RoleAssignmentModal({ open, onClose }) {
           {/* Prompt Section */}
           <div>
             <label className="font-display text-[13px] font-bold text-[#1F2933] dark:text-[#FAF8F4] block">
-              Select which operational role you are requesting:
+              {roleOptions.length > 0 ? 'Permitted Role Access Request:' : 'Cross-Role Requests Disabled'}
             </label>
             <p className="text-[11px] text-[#6E6558] dark:text-[#A0988A] mt-0.5">
-              Access to higher-level operational roles requires verification from a facility administrator in the backend.
+              {roleOptions.length > 0
+                ? 'Only roles explicitly enabled for your profile by your Facility Admin are shown below.'
+                : 'Cross-role access requests are disabled by default. Only your Facility Admin can unlock requestable roles for your account.'}
             </p>
           </div>
 
-          {/* Menu-driven Role Options */}
-          <div className="grid gap-2">
-            {roleOptions.map((opt) => {
-              const Icon = opt.icon;
-              const isSelected = selectedRole === opt.id;
-              return (
-                <div
-                  key={opt.id}
-                  onClick={() => setSelectedRole(opt.id)}
-                  className={`p-3 rounded-xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
-                    isSelected 
-                      ? `${opt.borderClass} ${opt.bgSelected} shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C]` 
-                      : 'border-[#E6E0D6] dark:border-[#2C3847] hover:border-[#8A8175] bg-[#FFFFFF] dark:bg-[#1A222B]'
-                  }`}
-                >
-                  <div 
-                    className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
-                    style={{ backgroundColor: `${opt.color}20`, color: opt.color }}
-                  >
-                    <Icon size={15} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-[13px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
-                        {opt.name}
-                      </span>
-                      <span className={`font-mono text-[8px] px-1.5 py-0.2 rounded border font-bold uppercase ${opt.tagClass}`}>
-                        {opt.badge}
-                      </span>
+          {roleOptions.length === 0 ? (
+            <div className="p-4 rounded-xl bg-[#FAF8F4] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] flex items-start gap-3">
+              <Lock size={16} className="text-[#B07B1C] shrink-0 mt-0.5" />
+              <div className="text-[12px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed">
+                No additional role requests are currently permitted for <strong>{user.email}</strong>. Contact your Facility Admin if your operational scope requires a temporary or permanent role grant.
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Menu-driven Permitted Role Options */}
+              <div className="grid gap-2">
+                {roleOptions.map((opt) => {
+                  const Icon = opt.icon;
+                  const isSelected = selectedRole === opt.id;
+                  return (
+                    <div
+                      key={opt.id}
+                      onClick={() => setSelectedRole(opt.id)}
+                      className={`p-3 rounded-xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
+                        isSelected 
+                          ? `${opt.borderClass} ${opt.bgSelected} shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C]` 
+                          : 'border-[#E6E0D6] dark:border-[#2C3847] hover:border-[#8A8175] bg-[#FFFFFF] dark:bg-[#1A222B]'
+                      }`}
+                    >
+                      <div 
+                        className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                        style={{ backgroundColor: `${opt.color}20`, color: opt.color }}
+                      >
+                        <Icon size={15} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-[13px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
+                            {opt.name}
+                          </span>
+                          <span className={`font-mono text-[8px] px-1.5 py-0.2 rounded border font-bold uppercase ${opt.tagClass}`}>
+                            {opt.badge}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#554D42] dark:text-[#C5BCAD] mt-1 leading-snug">
+                          {opt.description}
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-[11px] text-[#554D42] dark:text-[#C5BCAD] mt-1 leading-snug">
-                      {opt.description}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  );
+                })}
+              </div>
 
-          {/* Facility ID Selector Dropdown */}
-          <div className="p-3.5 rounded-xl bg-[#FAF8F4] dark:bg-[#141B22] border border-[#E6E0D6] dark:border-[#2C3847] space-y-1.5">
-            <label className="font-mono text-[10px] uppercase font-bold text-[#8A8175] flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <Building2 size={12} className="text-[#2C6E9B]" />
-                <span>Target Facility Assignment</span>
-              </span>
-              <span className="text-[#2E7D5B] text-[9px]">Registered Plants</span>
-            </label>
-            <select
-              value={facilityId}
-              onChange={(e) => setFacilityId(e.target.value)}
-              required
-              className="w-full px-3 py-2 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-mono text-[12px] font-bold focus:outline-none focus:border-[#2C6E9B]"
-            >
-              <option value="FACILITY-01">Central Campus Utilities • Unit 01 (Main Plant)</option>
-              <option value="FACILITY-02">North Manufacturing Pavilion • Unit 02 (CNC & Assembly)</option>
-              <option value="FACILITY-03">West Energy & Chiller Substation • Vault B</option>
-              <option value="FACILITY-DEMO">Aegis Demonstration Facility (Public Sandbox)</option>
-            </select>
-            <p className="font-mono text-[9px] text-[#8A8175]">
-              Target industrial plant for requested telemetry streaming and work-order dispatch.
-            </p>
-          </div>
+              {/* Requested Duration & Target Facility */}
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-[#FAF8F4] dark:bg-[#141B22] border border-[#E6E0D6] dark:border-[#2C3847] space-y-1.5">
+                  <label className="font-mono text-[10px] uppercase font-bold text-[#8A8175] flex items-center gap-1.5">
+                    <Building2 size={12} className="text-[#2C6E9B]" />
+                    <span>Target Facility</span>
+                  </label>
+                  <select
+                    value={facilityId}
+                    onChange={(e) => setFacilityId(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-mono text-[12px] font-bold focus:outline-none focus:border-[#2C6E9B]"
+                  >
+                    <option value="FACILITY-01">FACILITY-01 • Central Utilities</option>
+                    <option value="FACILITY-02">FACILITY-02 • North Manufacturing</option>
+                    <option value="FACILITY-03">FACILITY-03 • West Chiller Vault</option>
+                    <option value="FACILITY-DEMO">FACILITY-DEMO • Public Sandbox</option>
+                  </select>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#FAF8F4] dark:bg-[#141B22] border border-[#E6E0D6] dark:border-[#2C3847] space-y-1.5">
+                  <label className="font-mono text-[10px] uppercase font-bold text-[#8A8175] flex items-center gap-1.5">
+                    <Clock size={12} className="text-[#2C6E9B]" />
+                    <span>Requested Duration</span>
+                  </label>
+                  <select
+                    value={duration}
+                    onChange={(e) => setDuration(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-mono text-[12px] font-bold focus:outline-none focus:border-[#2C6E9B]"
+                  >
+                    <option value="permanent">Permanent Grant</option>
+                    <option value="24h">Temporary (24 Hours)</option>
+                    <option value="7d">Temporary (7 Days)</option>
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Feedback Messages */}
           {error && (
@@ -268,25 +310,27 @@ export function RoleAssignmentModal({ open, onClose }) {
               disabled={loading}
               className="flex-1 py-2.5 px-4 rounded-xl border border-[#D2C9BA] dark:border-[#2C3847] bg-[#FAF8F4] dark:bg-[#141B22] text-[#6E6558] dark:text-[#A0988A] font-display text-[13px] font-bold hover:bg-[#E6E0D6] dark:hover:bg-[#2C3847] transition-all cursor-pointer disabled:opacity-50"
             >
-              Cancel
+              Close
             </button>
-            <button
-              type="submit"
-              disabled={loading}
-              className="flex-1 py-2.5 px-4 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#2C6E9B] hover:bg-[#245b80] text-white font-display text-[13px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {loading ? (
-                <>
-                  <Loader2 size={15} className="animate-spin" />
-                  <span>Submitting Request...</span>
-                </>
-              ) : (
-                <>
-                  <Send size={14} />
-                  <span>{pendingRequest ? 'Update Request' : 'Submit Access Request'}</span>
-                </>
-              )}
-            </button>
+            {roleOptions.length > 0 && (
+              <button
+                type="submit"
+                disabled={loading}
+                className="flex-1 py-2.5 px-4 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#2C6E9B] hover:bg-[#245b80] text-white font-display text-[13px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" />
+                    <span>Submitting Request...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send size={14} />
+                    <span>{pendingRequest ? 'Update Request' : 'Submit Access Request'}</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </form>
       </div>

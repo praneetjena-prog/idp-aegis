@@ -115,22 +115,28 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
               <span>Operational facility telemetry requires backend verification from a higher-level authority.</span>
             </div>
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={openRoleModal}
-                className={`px-3 py-1.5 rounded-lg font-mono text-[11px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none flex items-center gap-1.5 cursor-pointer transition-all ${
-                  pendingRequest 
-                    ? 'bg-[#B07B1C]/15 border border-[#B07B1C]/40 text-[#B07B1C] hover:bg-[#B07B1C]/25' 
-                    : 'bg-[#2C6E9B] hover:bg-[#245b80] text-white'
-                }`}
-              >
-                {pendingRequest ? <Clock size={12} /> : <Shield size={12} />}
-                <span>
-                  {pendingRequest 
-                    ? `Verification Pending: ${pendingRequest.role.toUpperCase()}` 
-                    : 'Request Role Access'}
+              {((user?.requestableRoles?.length || 0) > 0 || pendingRequest) ? (
+                <button
+                  type="button"
+                  onClick={openRoleModal}
+                  className={`px-3 py-1.5 rounded-lg font-mono text-[11px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none flex items-center gap-1.5 cursor-pointer transition-all ${
+                    pendingRequest 
+                      ? 'bg-[#B07B1C]/15 border border-[#B07B1C]/40 text-[#B07B1C] hover:bg-[#B07B1C]/25' 
+                      : 'bg-[#2C6E9B] hover:bg-[#245b80] text-white'
+                  }`}
+                >
+                  {pendingRequest ? <Clock size={12} /> : <Shield size={12} />}
+                  <span>
+                    {pendingRequest 
+                      ? `Verification Pending: ${pendingRequest.role.toUpperCase()}` 
+                      : 'Request Role Access'}
+                  </span>
+                </button>
+              ) : (
+                <span className="px-3 py-1.5 rounded-lg font-mono text-[10px] font-bold bg-[#FAF8F4] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] text-[#8A8175]">
+                  Requests Disabled Until Admin Permits
                 </span>
-              </button>
+              )}
               <a 
                 href="#home"
                 className="text-[#6E6558] hover:underline font-bold flex items-center gap-1"
@@ -318,16 +324,16 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
             <div className="flex items-center gap-2">
               <Building2 size={18} className="text-[#2C6E9B]" />
               <h3 className="font-display text-[16px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
-                Role Access Governance & Verification
+                Facility Access Verification
               </h3>
             </div>
             <span className="font-mono text-[9px] px-2 py-0.5 rounded bg-[#2C6E9B]/15 text-[#2C6E9B] border border-[#2C6E9B]/30 font-bold uppercase">
-              {pendingRequest ? 'Request Pending' : 'Governed Workflow'}
+              {pendingRequest ? 'Request Pending' : ((user?.requestableRoles?.length || 0) > 0 ? 'Request Permitted' : 'Admin Locked')}
             </span>
           </div>
 
           <p className="text-[12px] text-[#554D42] dark:text-[#C5BCAD] leading-relaxed">
-            All accounts receive <strong>Feature Explorer</strong> access by default. Operational roles (Technician, Operations Manager, Auditor) grant live SCADA controls and dispatch telemetry, requiring verification and approval by a backend administrator.
+            New accounts start in read-only documentation preview. To preserve strict role isolation, cross-role requests remain disabled by default until your Facility Admin explicitly permits and approves access for your profile.
           </p>
 
           <div className="p-4 rounded-xl bg-[#FAF8F4] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -337,35 +343,34 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
                 {user?.email || 'Current Signed-In Account'}
               </div>
               <div className="font-mono text-[10px] text-[#8A8175] mt-1">
-                Current Role: <strong>Feature Explorer</strong> • Facility: <strong>Unassigned</strong>
+                Current Tier: <strong>{roleConfig?.shortName || 'Feature Explorer'}</strong> • Facility: <strong>Unassigned</strong>
               </div>
               {pendingRequest && (
                 <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#B07B1C]/15 border border-[#B07B1C]/30 text-[#B07B1C] font-mono text-[10px] font-bold">
-                  <span>⏳ Verification Pending: Requesting access for <strong>{pendingRequest.roleLabel || pendingRequest.requested_role}</strong> ({pendingRequest.facility_id})</span>
+                  <span>Pending Admin Approval ({pendingRequest.facilityId || pendingRequest.facility_id})</span>
                 </div>
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={openRoleModal}
-              className={`py-2.5 px-4 rounded-xl text-white font-display text-[13px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none flex items-center justify-center gap-2 cursor-pointer transition-all shrink-0 ${
-                pendingRequest
-                  ? 'bg-[#B07B1C] hover:bg-[#8F6314]'
-                  : 'bg-[#2C6E9B] hover:bg-[#245b80]'
-              }`}
-            >
-              <Shield size={14} />
-              <span>{pendingRequest ? 'Review / Update Request' : 'Request Role Access'}</span>
-              <ArrowRight size={14} />
-            </button>
-          </div>
-
-          <div className="font-mono text-[11px] bg-[#FAF8F4] dark:bg-[#141B22] p-3 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] text-[#1F2933] dark:text-[#FAF8F4] space-y-1">
-            <div className="text-[#8A8175] text-[10px] uppercase font-bold">// Administrator verification CLI — review and approve pending requests:</div>
-            <code>
-              python backend/manage_roles.py --pending
-            </code>
+            {((user?.requestableRoles?.length || 0) > 0 || pendingRequest) ? (
+              <button
+                type="button"
+                onClick={openRoleModal}
+                className={`py-2.5 px-4 rounded-xl text-white font-display text-[13px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none flex items-center justify-center gap-2 cursor-pointer transition-all shrink-0 ${
+                  pendingRequest
+                    ? 'bg-[#B07B1C] hover:bg-[#8F6314]'
+                    : 'bg-[#2C6E9B] hover:bg-[#245b80]'
+                }`}
+              >
+                <Shield size={14} />
+                <span>{pendingRequest ? 'Review / Update Request' : 'Request Role Access'}</span>
+                <ArrowRight size={14} />
+              </button>
+            ) : (
+              <div className="py-2 px-3 rounded-lg border border-[#D2C9BA] dark:border-[#2C3847] font-mono text-[11px] text-[#8A8175] shrink-0">
+                Locked Until Admin Permits
+              </div>
+            )}
           </div>
         </section>
 

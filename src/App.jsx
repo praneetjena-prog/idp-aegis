@@ -60,6 +60,8 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { GoogleSignInModal } from './components/auth/GoogleSignInModal';
 import { RoleAssignmentModal } from './components/auth/RoleAssignmentModal';
 import { FeatureOnlyPage } from './components/auth/FeatureOnlyPage';
+import { AdminConsole } from './components/admin/AdminConsole';
+import { DeveloperConsole } from './components/developer/DeveloperConsole';
 import { HomePage } from './components/home/HomePage';
 import { RoleContextBanner } from './components/layout/RoleContextBanner';
 
@@ -126,6 +128,8 @@ function AppContent() {
     user, 
     isAuthenticated, 
     hasFacilityAccess,
+    isAdmin,
+    isDeveloper,
     authLoading,
     signInModalOpen, 
     openSignInModal, 
@@ -171,6 +175,11 @@ function AppContent() {
     // Unauthenticated guard: opening any non-home tab prompts sign-in
     if (nextTab !== 'home' && !isAuthenticated) {
       openSignInModal(nextTab);
+      return;
+    }
+
+    // Isolated scopes for Developer / Admin / Feature-only users
+    if (isAuthenticated && (isAdmin || isDeveloper)) {
       return;
     }
 
@@ -224,6 +233,9 @@ function AppContent() {
       if (tab !== 'home') {
         openSignInModal(tab);
       }
+    } else if (isAdmin || isDeveloper) {
+      // Admin and Developer route directly to their isolated governance/maintenance consoles
+      return;
     } else if (!hasFacilityAccess) {
       // feature_user or facility role missing facility_id -> lock to #platform
       if (tab !== 'platform') {
@@ -238,7 +250,7 @@ function AppContent() {
         setTab(intendedRoute);
       }
     }
-  }, [isAuthenticated, hasFacilityAccess, authLoading]);
+  }, [isAuthenticated, hasFacilityAccess, isAdmin, isDeveloper, authLoading]);
 
   // Listen to browser Back / Forward buttons & history navigation
   useEffect(() => {
@@ -356,7 +368,31 @@ function AppContent() {
     );
   }
 
-  // Render Path 2: Authenticated without approved facility access (feature_user or missing facility_id)
+  // Render Path 2A: Isolated Platform Developer scope (server maintenance only)
+  if (isDeveloper) {
+    return (
+      <div className={darkMode ? 'dark' : ''}>
+        <DeveloperConsole
+          darkMode={darkMode}
+          toggleTheme={toggleTheme}
+        />
+      </div>
+    );
+  }
+
+  // Render Path 2B: Facility Admin Gatekeeper Console (Roles 1-3 visibility, excludes Developer)
+  if (isAdmin) {
+    return (
+      <div className={darkMode ? 'dark' : ''}>
+        <AdminConsole
+          darkMode={darkMode}
+          toggleTheme={toggleTheme}
+        />
+      </div>
+    );
+  }
+
+  // Render Path 2C: Authenticated without approved facility access (feature_user or missing facility_id)
   if (!hasFacilityAccess) {
     return (
       <>

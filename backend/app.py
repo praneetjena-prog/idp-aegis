@@ -1,6 +1,8 @@
 import os
+import sys
 import csv
 import re
+import platform
 import sqlite3
 import base64
 import hmac
@@ -11,7 +13,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, Response, redirect
 from flask_cors import CORS
 
@@ -25,6 +27,7 @@ from security import (
 )
 
 load_local_env()
+SERVER_STARTED_AT = datetime.now(timezone.utc).isoformat()
 from analytics import (
     analyze_vibration_waveform,
     classify_iso_20816_3,
@@ -92,6 +95,9 @@ def init_db():
             avatar TEXT,
             role TEXT DEFAULT 'feature_user',
             facility_id TEXT,
+            requestable_roles TEXT DEFAULT '[]',
+            granted_roles TEXT DEFAULT '[]',
+            active_role TEXT,
             provider TEXT DEFAULT 'google',
             created_at TEXT,
             last_login TEXT
@@ -105,10 +111,28 @@ def init_db():
             name TEXT,
             requested_role TEXT NOT NULL,
             facility_id TEXT DEFAULT 'FACILITY-01',
+            requested_duration TEXT DEFAULT 'permanent',
+            expires_at TEXT,
             status TEXT DEFAULT 'pending',
             created_at TEXT,
             reviewed_at TEXT,
             reviewed_by TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS role_audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_id TEXT,
+            actor_email TEXT NOT NULL,
+            target_user_id TEXT,
+            target_email TEXT NOT NULL,
+            target_role TEXT NOT NULL,
+            facility_id TEXT,
+            action TEXT NOT NULL,
+            duration_type TEXT,
+            expires_at TEXT,
+            details TEXT DEFAULT '{}',
+            created_at TEXT NOT NULL
         )
     """)
     conn.execute("""
@@ -194,8 +218,22 @@ def init_db():
     # Ensure newer columns exist on migrated tables
     cursor = conn.execute("PRAGMA table_info(users)")
     columns = [row[1] for row in cursor.fetchall()]
-    if "facility_id" not in columns:
-        conn.execute("ALTER TABLE users ADD COLUMN facility_id TEXT")
+    for col_name, col_def in [
+        ("facility_id", "TEXT"),
+        ("requestable_roles", "TEXT DEFAULT '[]'"),
+        ("granted_roles", "TEXT DEFAULT '[]'"),
+        ("active_role", "TEXT"),
+    ]:
+        if col_name not in columns:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+    rr_cols = [row[1] for row in conn.execute("PRAGMA table_info(role_requests)").fetchall()]
+    for col_name, col_def in [
+        ("requested_duration", "TEXT DEFAULT 'permanent'"),
+        ("expires_at", "TEXT"),
+    ]:
+        if col_name not in rr_cols:
+            conn.execute(f"ALTER TABLE role_requests ADD COLUMN {col_name} {col_def}")
 
     sd_cols = [row[1] for row in conn.execute("PRAGMA table_info(sensor_data)").fetchall()]
     for col_name, col_def in [
@@ -367,67 +405,271 @@ init_db()
 
 
 # ====================================================================
-# AUTHENTICATION & ACCESS CONTROL HELPERS
+# AUTHENTICATION & 5-ROLE RBAC ACCESS CONTROL HELPERS
 # ====================================================================
 
 ALLOWED_FACILITY_ROLES = {"technician", "manager", "auditor"}
+ALLOWED_GOVERNED_ROLES = {"feature_user", "technician", "manager", "auditor"}
+ALL_ROLES = {"feature_user", "technician", "manager", "auditor", "admin", "developer"}
+
+
+def _parse_json_list(raw):
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def _parse_iso_utc(ts_str):
+    if not ts_str:
+        return None
+    try:
+        s = str(ts_str).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _is_expired(expires_at_str):
+    dt = _parse_iso_utc(expires_at_str)
+    if dt is None:
+        return False
+    return dt <= datetime.now(timezone.utc)
+
+
+def _filter_active_grants(raw_grants):
+    """Returns (active_grants_list, had_expired_bool)."""
+    items = _parse_json_list(raw_grants)
+    active = []
+    seen = set()
+    had_expired = False
+    for g in items:
+        if not isinstance(g, dict):
+            continue
+        r = str(g.get("role") or "").strip()
+        if r not in (ALLOWED_FACILITY_ROLES | {"admin"}):
+            continue
+        exp = g.get("expires_at")
+        if exp and _is_expired(exp):
+            had_expired = True
+            continue
+        if r in seen:
+            continue
+        seen.add(r)
+        active.append({
+            "role": r,
+            "granted_at": g.get("granted_at"),
+            "expires_at": exp or None,
+            "duration_type": g.get("duration_type") or ("permanent" if not exp else "custom"),
+            "granted_by": g.get("granted_by"),
+        })
+    return active, had_expired
+
+
+def _compute_expires_at(duration_type, custom_expires_at=None):
+    dur = str(duration_type or "permanent").strip().lower()
+    now_utc = datetime.now(timezone.utc)
+    if dur == "24h":
+        return (now_utc + timedelta(hours=24)).isoformat(), "24h"
+    if dur == "7d":
+        return (now_utc + timedelta(days=7)).isoformat(), "7d"
+    if dur == "custom" and custom_expires_at:
+        parsed = _parse_iso_utc(custom_expires_at)
+        if parsed and parsed > now_utc:
+            return parsed.isoformat(), "custom"
+    return None, "permanent"
+
+
+def _record_role_audit(
+    conn,
+    *,
+    actor_id=None,
+    actor_email="system",
+    target_user_id=None,
+    target_email="",
+    target_role="",
+    facility_id=None,
+    action="",
+    duration_type=None,
+    expires_at=None,
+    details=None,
+):
+    """Records immutable governance log entries, strictly excluding developer role/identity."""
+    if target_role not in ALLOWED_GOVERNED_ROLES:
+        return
+    conn.execute(
+        """
+        INSERT INTO role_audit_logs (
+            actor_id, actor_email, target_user_id, target_email, target_role,
+            facility_id, action, duration_type, expires_at, details, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            actor_id,
+            actor_email or "Administrator",
+            target_user_id,
+            target_email,
+            target_role,
+            facility_id,
+            action,
+            duration_type,
+            expires_at,
+            json.dumps(details or {}),
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+
+
+def _sync_supabase_profile_fields(user_id, email, fields):
+    if app.config.get("TESTING") or app.config.get("DISABLE_SUPABASE_RELAY"):
+        return False
+    sb_url = os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL")
+    sb_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    if not sb_url or not sb_key:
+        return False
+    try:
+        filter_key = f"id=eq.{urllib.parse.quote(str(user_id), safe='')}" if "@" not in str(user_id) else f"email=eq.{urllib.parse.quote(str(email), safe='@.')}"
+        req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?{filter_key}"
+        headers = build_supabase_headers(sb_key, {
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        })
+        payload = dict(fields)
+        payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(req_url, data=body, headers=headers, method="PATCH")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status in (200, 204)
+    except Exception as sb_err:
+        if hasattr(sb_err, "close"):
+            try:
+                sb_err.close()
+            except Exception:
+                pass
+        print(f"   [Supabase Sync Notice] Could not update Supabase: {sb_err}")
+        return False
+
+
+def _resolve_effective_role(primary_role, active_grants, active_role, header_active_role=None):
+    grant_map = {g["role"] for g in active_grants}
+    requested = (header_active_role or active_role or "").strip()
+
+    if primary_role == "admin":
+        return "admin"
+
+    if primary_role == "developer":
+        if requested == "developer":
+            return "developer"
+        if requested and requested in grant_map and requested in (ALLOWED_FACILITY_ROLES | {"admin"}):
+            return requested
+        return "developer"
+
+    if requested:
+        if requested == primary_role and primary_role in ALLOWED_FACILITY_ROLES:
+            return primary_role
+        if requested in grant_map and requested in ALLOWED_FACILITY_ROLES:
+            return requested
+
+    if primary_role in ALLOWED_FACILITY_ROLES:
+        return primary_role
+
+    if primary_role == "feature_user" and active_grants:
+        return active_grants[0]["role"]
+
+    return "feature_user"
 
 
 def verify_request_auth():
     """
     Cryptographically validates JWT bearer tokens from the Authorization header.
-    Resolves role and facility_id strictly from trusted database records,
-    failing closed on missing, expired, malformed, or forged tokens.
+    Resolves role, active grants, request permissions, and facility_id strictly from
+    trusted database records, failing closed on missing, expired, malformed, or forged tokens.
     """
     auth_header = request.headers.get("Authorization", "").strip()
     if not auth_header.startswith("Bearer "):
-        return {"authenticated": False, "role": None, "facility_id": None, "email": None}
+        return {"authenticated": False, "role": None, "primary_role": None, "facility_id": None, "email": None}
 
     token = auth_header[7:].strip()
     claims = verify_jwt_token(token, app.config)
     if not claims:
-        return {"authenticated": False, "role": None, "facility_id": None, "email": None}
+        return {"authenticated": False, "role": None, "primary_role": None, "facility_id": None, "email": None}
 
     uid = str(claims.get("sub") or claims.get("id") or "").strip()
     claim_email = str(claims.get("email") or "").strip().lower() or None
     if not uid and not claim_email:
-        return {"authenticated": False, "role": None, "facility_id": None, "email": None}
+        return {"authenticated": False, "role": None, "primary_role": None, "facility_id": None, "email": None}
 
     conn = get_db()
     row = None
     if uid:
         row = conn.execute(
-            "SELECT id, email, role, facility_id FROM users WHERE id = ?",
+            "SELECT id, email, role, facility_id, requestable_roles, granted_roles, active_role FROM users WHERE id = ?",
             (uid,),
         ).fetchone()
     if not row and claim_email:
         row = conn.execute(
-            "SELECT id, email, role, facility_id FROM users WHERE lower(email) = ?",
+            "SELECT id, email, role, facility_id, requestable_roles, granted_roles, active_role FROM users WHERE lower(email) = ?",
             (claim_email,),
         ).fetchone()
-    conn.close()
 
     if row:
+        primary_role = row["role"] or "feature_user"
+        if primary_role not in ALL_ROLES:
+            primary_role = "feature_user"
+        requestable = [r for r in _parse_json_list(row["requestable_roles"]) if r in ALLOWED_FACILITY_ROLES]
+        active_grants, had_expired = _filter_active_grants(row["granted_roles"])
+        header_active = request.headers.get("X-Active-Role", "").strip() or None
+        effective_role = _resolve_effective_role(primary_role, active_grants, row["active_role"], header_active)
+
+        if had_expired:
+            new_active = effective_role if effective_role != "feature_user" else None
+            conn.execute(
+                "UPDATE users SET granted_roles = ?, active_role = ? WHERE id = ?",
+                (json.dumps(active_grants), new_active, row["id"]),
+            )
+            conn.commit()
+        conn.close()
+
         return {
             "authenticated": True,
             "user_id": row["id"],
             "email": (row["email"] or claim_email or "").lower() or None,
-            "role": row["role"] or "feature_user",
+            "primary_role": primary_role,
+            "role": effective_role,
+            "active_role": effective_role,
             "facility_id": row["facility_id"],
+            "requestable_roles": requestable,
+            "granted_roles": active_grants,
         }
 
+    conn.close()
     # Authenticated via valid JWT but not yet provisioned in operational DB
     return {
         "authenticated": True,
         "user_id": uid or claim_email,
         "email": claim_email,
+        "primary_role": "feature_user",
         "role": "feature_user",
+        "active_role": "feature_user",
         "facility_id": None,
+        "requestable_roles": [],
+        "granted_roles": [],
     }
 
 
 def require_facility_access(allowed_roles=None):
-    """Fail-closed guard requiring valid authentication + active facility assignment."""
+    """Fail-closed guard requiring valid authentication + active facility assignment (blocks developer, admin, feature_user)."""
     allowed = allowed_roles if allowed_roles is not None else ALLOWED_FACILITY_ROLES
     auth_info = verify_request_auth()
     if not auth_info.get("authenticated"):
@@ -441,7 +683,7 @@ def require_facility_access(allowed_roles=None):
 
     role = auth_info.get("role")
     facility_id = auth_info.get("facility_id")
-    if role == "feature_user" or not facility_id or role not in allowed:
+    if role in ("developer", "admin", "feature_user") or not facility_id or role not in allowed:
         return None, (
             jsonify({
                 "error": "Access restricted to authorized facility personnel with an assigned facility.",
@@ -452,35 +694,66 @@ def require_facility_access(allowed_roles=None):
     return auth_info, None
 
 
-def require_admin_or_manager():
-    """Authorizes either an explicit X-Admin-Secret header OR an authenticated facility manager."""
+def require_admin_access():
+    """Authorizes ONLY an explicit X-Admin-Secret header OR an authenticated Admin user (Operations Manager denied)."""
     admin_header = request.headers.get("X-Admin-Secret", "")
     if is_valid_admin_secret(admin_header, app.config):
-        return {"actor": "Administrator (API Secret)", "is_admin": True, "facility_id": None}, None
+        return {
+            "actor": "Administrator (API Secret)",
+            "actor_id": "system-admin-secret",
+            "is_admin": True,
+            "is_secret_admin": True,
+            "facility_id": None,
+        }, None
 
     auth_info = verify_request_auth()
     if not auth_info.get("authenticated"):
         return None, (
             jsonify({
-                "error": "Administrator secret or Operations Manager authorization required.",
+                "error": "Admin authorization required.",
                 "code": "AUTH_REQUIRED",
             }),
             401,
         )
 
-    if auth_info.get("role") != "manager" or not auth_info.get("facility_id"):
+    if auth_info.get("role") != "admin":
         return None, (
             jsonify({
-                "error": "Administrator or Operations Manager role required for access governance.",
+                "error": "Admin role required for access governance.",
                 "code": "PERMISSION_DENIED",
             }),
             403,
         )
     return {
-        "actor": auth_info.get("email") or auth_info.get("user_id") or "Manager",
-        "is_admin": False,
+        "actor": auth_info.get("email") or auth_info.get("user_id") or "Admin",
+        "actor_id": auth_info.get("user_id"),
+        "is_admin": True,
+        "is_secret_admin": False,
         "facility_id": auth_info.get("facility_id"),
     }, None
+
+
+def require_developer_access():
+    """Authorizes ONLY an authenticated Developer role for isolated server/service maintenance."""
+    auth_info = verify_request_auth()
+    if not auth_info.get("authenticated"):
+        return None, (
+            jsonify({
+                "error": "Developer authentication required.",
+                "code": "AUTH_REQUIRED",
+            }),
+            401,
+        )
+
+    if auth_info.get("primary_role") != "developer":
+        return None, (
+            jsonify({
+                "error": "Forbidden: Restricted to server infrastructure maintenance.",
+                "code": "PERMISSION_DENIED",
+            }),
+            403,
+        )
+    return auth_info, None
 
 
 def verify_ingest_key(data):
@@ -502,7 +775,10 @@ def verify_ingest_key(data):
 
     device_id = str((data or {}).get("device_id") or "aegis-node-01").strip()
 
-    env_key = (app.config.get("INGEST_KEY") or os.environ.get("AEGIS_INGEST_KEY") or "").strip()
+    if "INGEST_KEY" in app.config:
+        env_key = (app.config.get("INGEST_KEY") or "").strip()
+    else:
+        env_key = (os.environ.get("AEGIS_INGEST_KEY") or "").strip()
     if env_key and hmac.compare_digest(env_key, provided):
         return {"device_id": device_id, "facility_id": "FACILITY-01"}
 
@@ -593,8 +869,8 @@ def get_feature_docs():
 def sync_user():
     """
     Synchronizes an authenticated user account to SQLite using verified JWT claims.
-    Fails closed: role defaults to 'feature_user'. Client request bodies
-    cannot spoof identity or elevate facility roles.
+    Fails closed: role defaults to 'feature_user' and cross-role requests default to disabled ([]).
+    Client request bodies cannot spoof identity or elevate facility roles.
     """
     try:
         auth_info = verify_request_auth()
@@ -610,29 +886,36 @@ def sync_user():
         name = str(data.get("name") or email.split("@")[0])
         avatar = data.get("avatar")
         provider = str(data.get("provider") or "google")
-        now = datetime.now().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
 
         conn = get_db()
         cursor = conn.execute(
-            "SELECT id, role, facility_id FROM users WHERE id = ? OR lower(email) = lower(?)",
+            "SELECT id, role, facility_id, requestable_roles, granted_roles, active_role FROM users WHERE id = ? OR lower(email) = lower(?)",
             (uid, email),
         )
         existing = cursor.fetchone()
-        current_role = existing["role"] if existing and existing["role"] else "feature_user"
+        primary_role = existing["role"] if existing and existing["role"] in ALL_ROLES else "feature_user"
         current_facility = existing["facility_id"] if existing else None
+        requestable = [r for r in _parse_json_list(existing["requestable_roles"]) if r in ALLOWED_FACILITY_ROLES] if existing else []
+        active_grants, _ = _filter_active_grants(existing["granted_roles"]) if existing else ([], False)
+        effective_role = _resolve_effective_role(
+            primary_role,
+            active_grants,
+            existing["active_role"] if existing else None,
+        )
 
         if existing:
             conn.execute("""
                 UPDATE users
                 SET id = ?, email = ?, name = COALESCE(?, users.name), avatar = COALESCE(?, users.avatar),
-                    role = ?, facility_id = ?, provider = ?, last_login = ?
+                    role = ?, facility_id = ?, granted_roles = ?, provider = ?, last_login = ?
                 WHERE id = ? OR lower(email) = lower(?)
-            """, (uid, email, name, avatar, current_role, current_facility, provider, now, existing["id"], email))
+            """, (uid, email, name, avatar, primary_role, current_facility, json.dumps(active_grants), provider, now, existing["id"], email))
         else:
             conn.execute("""
-                INSERT INTO users (id, email, name, avatar, role, facility_id, provider, created_at, last_login)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (uid, email, name, avatar, current_role, current_facility, provider, now, now))
+                INSERT INTO users (id, email, name, avatar, role, facility_id, requestable_roles, granted_roles, active_role, provider, created_at, last_login)
+                VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', NULL, ?, ?, ?)
+            """, (uid, email, name, avatar, primary_role, current_facility, provider, now, now))
         conn.commit()
         conn.close()
 
@@ -643,8 +926,12 @@ def sync_user():
                 "id": uid,
                 "email": email,
                 "name": name,
-                "role": current_role,
+                "role": effective_role,
+                "primary_role": primary_role,
+                "active_role": effective_role,
                 "facility_id": current_facility,
+                "requestable_roles": requestable,
+                "granted_roles": active_grants,
                 "provider": provider,
                 "last_login": now
             }
@@ -653,13 +940,68 @@ def sync_user():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/users/switch-active-role", methods=["POST"])
+def switch_active_role():
+    """
+    Allows an authenticated user holding Admin-granted multi-role access
+    to switch active role strictly within their own non-expired granted roles.
+    """
+    try:
+        auth_info = verify_request_auth()
+        if not auth_info.get("authenticated"):
+            return jsonify({"error": "Authentication required", "code": "AUTH_REQUIRED"}), 401
+
+        data = request.get_json(force=True, silent=True) or {}
+        target_role = str(data.get("role") or "").strip()
+        primary_role = auth_info.get("primary_role") or "feature_user"
+        active_grants = auth_info.get("granted_roles") or []
+        allowed_set = {g["role"] for g in active_grants}
+        if primary_role in ALLOWED_FACILITY_ROLES or primary_role == "developer":
+            allowed_set.add(primary_role)
+
+        if primary_role == "admin" and target_role != "admin":
+            return jsonify({"error": "Role switching is unavailable for your account.", "code": "PERMISSION_DENIED"}), 403
+
+        if target_role not in allowed_set:
+            return jsonify({
+                "error": "You do not hold an active, unexpired grant for the requested role.",
+                "code": "GRANT_REQUIRED"
+            }), 403
+
+        now = datetime.now(timezone.utc).isoformat()
+        conn = get_db()
+        conn.execute(
+            "UPDATE users SET active_role = ? WHERE id = ?",
+            (target_role, auth_info["user_id"]),
+        )
+        conn.commit()
+        conn.close()
+
+        _sync_supabase_profile_fields(
+            auth_info["user_id"],
+            auth_info.get("email"),
+            {"active_role": target_role},
+        )
+
+        return jsonify({
+            "status": "success",
+            "active_role": target_role,
+            "primary_role": primary_role,
+            "granted_roles": active_grants,
+            "updated_at": now,
+        }), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/users/assign-role", methods=["POST"])
 def assign_role():
     """
-    Protected role provisioning endpoint. Requires X-Admin-Secret or authenticated Operations Manager.
+    Protected role provisioning endpoint. Requires X-Admin-Secret OR authenticated Admin user.
+    Operations Managers are denied. Admin callers cannot inspect, assign, or alter Developer/Admin accounts.
     """
     try:
-        admin_ctx, auth_err = require_admin_or_manager()
+        admin_ctx, auth_err = require_admin_access()
         if auth_err:
             return auth_err
 
@@ -671,37 +1013,65 @@ def assign_role():
         uid = str(data.get("id") or email)
         role = str(data.get("role") or "feature_user").strip()
         raw_facility = data.get("facility_id")
-        facility_id = str(raw_facility).strip() if raw_facility else ("FACILITY-01" if role in ALLOWED_FACILITY_ROLES else None)
+        is_secret_admin = bool(admin_ctx.get("is_secret_admin"))
 
-        allowed_roles = {"feature_user", "technician", "manager", "auditor"}
-        if role not in allowed_roles:
-            return jsonify({"error": f"Invalid role: {role}. Allowed roles: {list(allowed_roles)}"}), 400
+        allowed_input_roles = ALL_ROLES if is_secret_admin else ALL_ROLES
+        if role not in allowed_input_roles:
+            return jsonify({"error": f"Invalid role: {role}. Allowed roles: {sorted(ALLOWED_GOVERNED_ROLES)}"}), 400
 
-        if role == "feature_user":
-            facility_id = None
+        if not is_secret_admin and role not in ALLOWED_GOVERNED_ROLES:
+            return jsonify({"error": "Account unavailable for facility governance.", "code": "PERMISSION_DENIED"}), 403
 
-        now = datetime.now().isoformat()
+        if role in ("feature_user", "developer"):
+            facility_id = None if role == "feature_user" else (str(raw_facility).strip() if raw_facility else None)
+        else:
+            facility_id = str(raw_facility).strip() if raw_facility else "FACILITY-01"
+
+        now = datetime.now(timezone.utc).isoformat()
         conn = get_db()
-        cursor = conn.execute("SELECT id, email, name, avatar, role, facility_id FROM users WHERE lower(email) = ? OR id = ?", (email, uid))
+        cursor = conn.execute(
+            "SELECT id, email, name, avatar, role, facility_id, requestable_roles, granted_roles FROM users WHERE lower(email) = ? OR id = ?",
+            (email, uid),
+        )
         existing = cursor.fetchone()
+
+        if existing and not is_secret_admin and existing["role"] in ("developer", "admin"):
+            conn.close()
+            return jsonify({"error": "Account unavailable for facility governance.", "code": "PERMISSION_DENIED"}), 403
 
         if existing:
             actual_id = existing["id"]
             name = existing["name"] or email.split("@")[0]
+            active_grants, _ = _filter_active_grants(existing["granted_roles"])
+            new_grants = active_grants if role in ALLOWED_FACILITY_ROLES else []
+            new_active = role if role in ALLOWED_FACILITY_ROLES else None
             conn.execute("""
                 UPDATE users
-                SET role = ?, facility_id = ?, last_login = ?
+                SET role = ?, facility_id = ?, granted_roles = ?, active_role = ?, last_login = ?
                 WHERE id = ?
-            """, (role, facility_id, now, actual_id))
+            """, (role, facility_id, json.dumps(new_grants), new_active, now, actual_id))
         else:
             actual_id = uid
             name = str(data.get("name") or email.split("@")[0])
             avatar = data.get("avatar")
+            new_active = role if role in ALLOWED_FACILITY_ROLES else None
             conn.execute("""
-                INSERT INTO users (id, email, name, avatar, role, facility_id, provider, created_at, last_login)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (actual_id, email, name, avatar, role, facility_id, "google", now, now))
+                INSERT INTO users (id, email, name, avatar, role, facility_id, requestable_roles, granted_roles, active_role, provider, created_at, last_login)
+                VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, ?)
+            """, (actual_id, email, name, avatar, role, facility_id, new_active, "google", now, now))
 
+        _record_role_audit(
+            conn,
+            actor_id=admin_ctx.get("actor_id"),
+            actor_email=admin_ctx.get("actor"),
+            target_user_id=actual_id,
+            target_email=email,
+            target_role=role,
+            facility_id=facility_id,
+            action="role_assigned",
+            duration_type="permanent",
+            details={"via": "assign-role"},
+        )
         conn.commit()
         conn.close()
 
@@ -713,24 +1083,15 @@ def assign_role():
         print(f"   Timestamp:     {now}")
         print("=" * 60 + "\n")
 
-        # Synchronize with Supabase profiles if service role key is present
-        supabase_synced = False
-        sb_url = os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL")
-        sb_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-        if sb_url and sb_key:
-            try:
-                req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?id=eq.{actual_id}"
-                headers = build_supabase_headers(sb_key, {
-                    "Content-Type": "application/json",
-                    "Prefer": "return=representation"
-                })
-                body = json.dumps({"role": role, "facility_id": facility_id, "updated_at": now}).encode("utf-8")
-                req = urllib.request.Request(req_url, data=body, headers=headers, method="PATCH")
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    if resp.status in (200, 204):
-                        supabase_synced = True
-            except Exception as sb_err:
-                print(f"   [Supabase Sync Notice] Could not update Supabase: {sb_err}")
+        supabase_synced = _sync_supabase_profile_fields(
+            actual_id,
+            email,
+            {
+                "role": role,
+                "facility_id": facility_id,
+                "active_role": role if role in ALLOWED_FACILITY_ROLES else None,
+            },
+        )
 
         return jsonify({
             "status": "success",
@@ -740,6 +1101,7 @@ def assign_role():
                 "email": email,
                 "name": name,
                 "role": role,
+                "primary_role": role,
                 "facility_id": facility_id,
                 "supabase_synced": supabase_synced
             }
@@ -749,19 +1111,24 @@ def assign_role():
 
 
 # ====================================================================
-# ROLE ACCESS REQUEST & APPROVAL (HIGHER-LEVEL AUTHORITY GOVERNANCE)
+# ROLE ACCESS REQUEST & APPROVAL (ADMIN-ONLY GOVERNANCE WORKFLOW)
 # ====================================================================
 
 @app.route("/api/roles/request-access", methods=["POST"])
 def request_role_access():
     """
-    Authenticated endpoint for a signed-in user to submit an operational role request
-    for their own verified email address.
+    Authenticated endpoint for a signed-in user to submit a role access request.
+    Cross-role access requests are DISABLED by default unless an Admin has explicitly
+    enabled the requested role in the user's requestable_roles list.
     """
     try:
         auth_info = verify_request_auth()
         if not auth_info.get("authenticated"):
             return jsonify({"error": "Authentication required", "code": "AUTH_REQUIRED"}), 401
+
+        primary_role = auth_info.get("primary_role") or "feature_user"
+        if primary_role in ("developer", "admin"):
+            return jsonify({"error": "Cross-role requests are unavailable for your account.", "code": "PERMISSION_DENIED"}), 403
 
         data = request.get_json(force=True, silent=True) or {}
         verified_email = (auth_info.get("email") or "").strip().lower()
@@ -769,20 +1136,29 @@ def request_role_access():
         email = verified_email or body_email
         if not email:
             return jsonify({"error": "Missing user email"}), 400
-        if verified_email and body_email and body_email != verified_email and auth_info.get("role") != "manager":
+        if verified_email and body_email and body_email != verified_email:
             return jsonify({"error": "Cannot request role access on behalf of another email."}), 403
 
         uid = str(auth_info.get("user_id") or data.get("id") or email)
         name = str(data.get("name") or email.split("@")[0])
-        role = str(data.get("role") or data.get("requested_role") or "technician").strip()
+        role = str(data.get("role") or data.get("requested_role") or "").strip()
         raw_facility = data.get("facility_id")
-        facility_id = str(raw_facility).strip() if raw_facility else "FACILITY-01"
+        facility_id = str(raw_facility).strip() if raw_facility else (auth_info.get("facility_id") or "FACILITY-01")
+        duration_req = str(data.get("requested_duration") or data.get("duration") or "permanent").strip().lower()
+        if duration_req not in ("permanent", "24h", "7d", "custom"):
+            duration_req = "permanent"
 
-        allowed = {"technician", "manager", "auditor"}
-        if role not in allowed:
-            return jsonify({"error": f"Invalid role request '{role}'. Must be one of: {list(allowed)}"}), 400
+        if role not in ALLOWED_FACILITY_ROLES:
+            return jsonify({"error": f"Invalid role request '{role}'. Must be one of: {sorted(ALLOWED_FACILITY_ROLES)}"}), 400
 
-        now = datetime.now().isoformat()
+        requestable = auth_info.get("requestable_roles") or []
+        if role not in requestable:
+            return jsonify({
+                "error": "Cross-role access requests are disabled for your account unless explicitly permitted by an Admin.",
+                "code": "REQUEST_NOT_PERMITTED",
+            }), 403
+
+        now = datetime.now(timezone.utc).isoformat()
         conn = get_db()
 
         cursor = conn.execute(
@@ -794,39 +1170,33 @@ def request_role_access():
         if existing:
             conn.execute("""
                 UPDATE role_requests
-                SET requested_role = ?, facility_id = ?, created_at = ?
+                SET requested_role = ?, facility_id = ?, requested_duration = ?, created_at = ?
                 WHERE id = ?
-            """, (role, facility_id, now, existing["id"]))
+            """, (role, facility_id, duration_req, now, existing["id"]))
             req_id = existing["id"]
         else:
             cursor = conn.execute("""
-                INSERT INTO role_requests (user_id, email, name, requested_role, facility_id, status, created_at)
-                VALUES (?, ?, ?, ?, ?, 'pending', ?)
-            """, (uid, email, name, role, facility_id, now))
+                INSERT INTO role_requests (user_id, email, name, requested_role, facility_id, requested_duration, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+            """, (uid, email, name, role, facility_id, duration_req, now))
             req_id = cursor.lastrowid
 
         conn.commit()
         conn.close()
 
-        print("\n" + "=" * 65)
-        print("   [AEGIS ACCESS GOVERNANCE] NEW ROLE ACCESS REQUEST RECEIVED")
-        print(f"   Applicant Email: {email}")
-        print(f"   Requested Role:  {role.upper()}")
-        print(f"   Facility ID:     {facility_id}")
-        print(f"   Review command:  python backend/manage_roles.py")
-        print("=" * 65 + "\n")
-
         return jsonify({
             "status": "pending",
-            "message": f"Access request for '{role}' submitted. Awaiting administrator verification.",
+            "message": f"Access request for '{role}' submitted. Awaiting Admin approval.",
             "request_id": req_id,
             "email": email,
             "requested_role": role,
+            "requested_duration": duration_req,
             "request": {
                 "id": req_id,
                 "email": email,
                 "requested_role": role,
                 "facility_id": facility_id,
+                "requested_duration": duration_req,
                 "status": "pending",
                 "created_at": now
             }
@@ -839,18 +1209,29 @@ def request_role_access():
 @app.route("/api/roles/requests", methods=["GET"])
 def get_role_requests():
     """
-    Lists access requests. Restricted to Administrator Secret or Operations Manager.
+    Lists access requests. Strictly restricted to Admin or X-Admin-Secret.
+    Operations Managers are denied (403). Excludes Developer/Admin accounts completely.
     """
-    _, auth_err = require_admin_or_manager()
+    _, auth_err = require_admin_access()
     if auth_err:
         return auth_err
 
     status_filter = request.args.get("status")
     conn = get_db()
+    base_sql = """
+        SELECT rr.*
+        FROM role_requests rr
+        WHERE rr.requested_role IN ('technician', 'manager', 'auditor')
+          AND NOT EXISTS (
+              SELECT 1 FROM users u
+              WHERE (u.id = rr.user_id OR lower(u.email) = lower(rr.email))
+                AND u.role IN ('developer', 'admin')
+          )
+    """
     if status_filter:
-        cursor = conn.execute("SELECT * FROM role_requests WHERE status = ? ORDER BY id DESC", (status_filter,))
+        cursor = conn.execute(base_sql + " AND rr.status = ? ORDER BY rr.id DESC", (status_filter,))
     else:
-        cursor = conn.execute("SELECT * FROM role_requests ORDER BY id DESC")
+        cursor = conn.execute(base_sql + " ORDER BY rr.id DESC")
     rows = cursor.fetchall()
     conn.close()
     return jsonify([dict(r) for r in rows]), 200
@@ -860,7 +1241,7 @@ def get_role_requests():
 @app.route("/api/roles/status", methods=["GET"])
 def get_user_request_status():
     """
-    Returns latest request status for the authenticated user.
+    Returns latest request status for the authenticated user (or Admin checking a non-developer user).
     """
     auth_info = verify_request_auth()
     if not auth_info.get("authenticated"):
@@ -872,10 +1253,17 @@ def get_user_request_status():
     if not email:
         return jsonify({"error": "Missing email parameter"}), 400
 
-    if verified_email and email != verified_email and auth_info.get("role") != "manager":
+    is_admin = auth_info.get("primary_role") == "admin"
+    if verified_email and email != verified_email and not is_admin:
         return jsonify({"error": "Forbidden: Cannot inspect another user's role request status."}), 403
 
     conn = get_db()
+    if is_admin and email != verified_email:
+        target_u = conn.execute("SELECT role FROM users WHERE lower(email) = ?", (email,)).fetchone()
+        if target_u and target_u["role"] in ("developer", "admin"):
+            conn.close()
+            return jsonify({"has_request": False, "request": None}), 200
+
     cursor = conn.execute(
         "SELECT * FROM role_requests WHERE lower(email) = ? ORDER BY id DESC LIMIT 1",
         (email,)
@@ -902,7 +1290,7 @@ def withdraw_own_role_request():
     if not verified_email:
         return jsonify({"error": "Verified token missing email claim"}), 400
 
-    now = datetime.now().isoformat()
+    now = datetime.now(timezone.utc).isoformat()
     conn = get_db()
     cursor = conn.execute(
         "SELECT id FROM role_requests WHERE lower(email) = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
@@ -930,10 +1318,11 @@ def withdraw_own_role_request():
 def review_role_request():
     """
     Protected governance endpoint to approve or reject a pending role access request.
-    Requires X-Admin-Secret header OR an authenticated Operations Manager session.
+    Strictly requires X-Admin-Secret OR authenticated Admin user (Operations Manager denied).
+    Supports Permanent or Time-Limited grants (24h / 7d / custom expires_at) and writes role_audit_logs.
     """
     try:
-        admin_ctx, auth_err = require_admin_or_manager()
+        admin_ctx, auth_err = require_admin_access()
         if auth_err:
             return auth_err
 
@@ -945,8 +1334,11 @@ def review_role_request():
         email = str(data.get("email") or "").strip().lower()
         action = str(data.get("action") or "approve").strip().lower()
         reviewer = admin_ctx["actor"]
+        duration_input = data.get("duration_type") or data.get("duration")
+        custom_expires = data.get("expires_at")
+        as_additional_grant = data.get("as_additional_grant", True)
 
-        now = datetime.now().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         conn = get_db()
 
         if req_id:
@@ -965,51 +1357,132 @@ def review_role_request():
             conn.close()
             return jsonify({"error": "Pending role request not found"}), 404
 
-        target_email = target_req["email"]
+        target_email = target_req["email"].lower()
         target_role = target_req["requested_role"]
         target_uid = target_req["user_id"] or target_email
         facility_id = str(data.get("facility_id") or target_req["facility_id"] or "FACILITY-01").strip()
 
+        if target_role not in ALLOWED_FACILITY_ROLES:
+            conn.close()
+            return jsonify({"error": "Account unavailable for facility governance."}), 403
+
+        existing_user = conn.execute(
+            "SELECT id, role, facility_id, granted_roles, active_role FROM users WHERE lower(email) = ? OR id = ?",
+            (target_email, target_uid),
+        ).fetchone()
+
+        if existing_user and existing_user["role"] in ("developer", "admin"):
+            conn.close()
+            return jsonify({"error": "Account unavailable for facility governance.", "code": "PERMISSION_DENIED"}), 403
+
+        eff_dur_type = duration_input or (target_req["requested_duration"] if "requested_duration" in target_req.keys() else "permanent")
+        expires_at, norm_dur = _compute_expires_at(eff_dur_type, custom_expires)
+        granted_roles_result = []
+        final_primary_role = existing_user["role"] if existing_user and existing_user["role"] else "feature_user"
+        final_active_role = None
+
         if action == "approve":
             new_status = "approved"
-            cursor = conn.execute("SELECT id FROM users WHERE lower(email) = ? OR id = ?", (target_email, target_uid))
-            existing_user = cursor.fetchone()
+            existing_grants, _ = _filter_active_grants(existing_user["granted_roles"]) if existing_user else ([], False)
+            updated_grants = [g for g in existing_grants if g["role"] != target_role]
+            updated_grants.append({
+                "role": target_role,
+                "granted_at": now,
+                "expires_at": expires_at,
+                "duration_type": norm_dur,
+                "granted_by": reviewer,
+            })
+            granted_roles_result = updated_grants
+
             if existing_user:
+                actual_uid = existing_user["id"]
+                cur_primary = existing_user["role"] or "feature_user"
+                if cur_primary == "feature_user" and norm_dur == "permanent":
+                    final_primary_role = target_role
+                    final_active_role = target_role
+                elif cur_primary == "feature_user":
+                    final_primary_role = "feature_user"
+                    final_active_role = target_role
+                else:
+                    final_primary_role = cur_primary
+                    final_active_role = existing_user["active_role"] or cur_primary
+                    if not as_additional_grant and norm_dur == "permanent":
+                        final_primary_role = target_role
+                        final_active_role = target_role
+
                 conn.execute("""
                     UPDATE users
-                    SET role = ?, facility_id = ?, last_login = ?
-                    WHERE lower(email) = ? OR id = ?
-                """, (target_role, facility_id, now, target_email, target_uid))
+                    SET role = ?, facility_id = COALESCE(facility_id, ?), granted_roles = ?, active_role = ?, last_login = ?
+                    WHERE id = ?
+                """, (final_primary_role, facility_id, json.dumps(updated_grants), final_active_role, now, actual_uid))
             else:
+                actual_uid = target_uid
+                final_primary_role = target_role if norm_dur == "permanent" else "feature_user"
+                final_active_role = target_role
                 conn.execute("""
-                    INSERT INTO users (id, email, name, role, facility_id, provider, created_at, last_login)
-                    VALUES (?, ?, ?, ?, ?, 'google', ?, ?)
-                """, (target_uid, target_email, target_req["name"] or target_email.split("@")[0], target_role, facility_id, now, now))
+                    INSERT INTO users (id, email, name, role, facility_id, requestable_roles, granted_roles, active_role, provider, created_at, last_login)
+                    VALUES (?, ?, ?, ?, ?, '[]', ?, ?, 'google', ?, ?)
+                """, (
+                    actual_uid,
+                    target_email,
+                    target_req["name"] or target_email.split("@")[0],
+                    final_primary_role,
+                    facility_id,
+                    json.dumps(updated_grants),
+                    final_active_role,
+                    now,
+                    now,
+                ))
         else:
             new_status = "rejected"
+            actual_uid = existing_user["id"] if existing_user else target_uid
+            expires_at = None
+            norm_dur = eff_dur_type or "permanent"
 
         conn.execute("""
             UPDATE role_requests
-            SET status = ?, reviewed_at = ?, reviewed_by = ?
+            SET status = ?, expires_at = ?, reviewed_at = ?, reviewed_by = ?
             WHERE id = ?
-        """, (new_status, now, reviewer, target_req["id"]))
+        """, (new_status, expires_at, now, reviewer, target_req["id"]))
+
+        _record_role_audit(
+            conn,
+            actor_id=admin_ctx.get("actor_id"),
+            actor_email=reviewer,
+            target_user_id=actual_uid,
+            target_email=target_email,
+            target_role=target_role,
+            facility_id=facility_id,
+            action=new_status,
+            duration_type=norm_dur,
+            expires_at=expires_at,
+            details={"request_id": target_req["id"], "as_additional_grant": bool(as_additional_grant)},
+        )
 
         conn.commit()
         conn.close()
 
-        print("\n" + "=" * 65)
-        print(f"   [AEGIS ACCESS GOVERNANCE] REQUEST {new_status.upper()}")
-        print(f"   User:     {target_email}")
-        print(f"   Role:     {target_role if action == 'approve' else 'N/A'}")
-        print(f"   Facility: {facility_id if action == 'approve' else 'N/A'}")
-        print(f"   Action:   {action.capitalize()} by {reviewer}")
-        print("=" * 65 + "\n")
+        if action == "approve":
+            _sync_supabase_profile_fields(
+                actual_uid,
+                target_email,
+                {
+                    "role": final_primary_role,
+                    "facility_id": facility_id,
+                    "granted_roles": granted_roles_result,
+                    "active_role": final_active_role,
+                },
+            )
 
         return jsonify({
             "status": "success",
             "request_status": new_status,
             "message": f"Request {new_status} for {target_email}",
-            "role": target_role if action == "approve" else "feature_user",
+            "role": target_role if action == "approve" else final_primary_role,
+            "primary_role": final_primary_role,
+            "granted_roles": granted_roles_result,
+            "duration_type": norm_dur,
+            "expires_at": expires_at,
             "facility_id": facility_id if action == "approve" else None
         }), 200
 
@@ -1018,19 +1491,372 @@ def review_role_request():
 
 
 @app.route("/api/users", methods=["GET"])
+@app.route("/api/admin/users", methods=["GET"])
 def get_users():
     """
-    User accounts list. Strictly restricted to authenticated Operations Managers and Auditors.
+    Admin-only facility staff directory (Roles 1-3 + feature_user).
+    Excludes Developer and peer Admin accounts completely.
     """
-    _, auth_err = require_facility_access({"manager", "auditor"})
+    _, auth_err = require_admin_access()
     if auth_err:
         return auth_err
 
     conn = get_db()
-    cursor = conn.execute("SELECT id, email, name, avatar, role, facility_id, created_at, last_login FROM users GROUP BY lower(email) ORDER BY last_login DESC")
-    rows = cursor.fetchall()
+    cursor = conn.execute("""
+        SELECT id, email, name, avatar, role, facility_id, requestable_roles, granted_roles, active_role, created_at, last_login
+        FROM users
+        WHERE role IN ('feature_user', 'technician', 'manager', 'auditor')
+        GROUP BY lower(email)
+        ORDER BY last_login DESC
+    """)
+    users_list = []
+    for r in cursor.fetchall():
+        d = dict(r)
+        d["requestable_roles"] = [x for x in _parse_json_list(d.get("requestable_roles")) if x in ALLOWED_FACILITY_ROLES]
+        active_grants, _ = _filter_active_grants(d.get("granted_roles"))
+        d["granted_roles"] = active_grants
+        users_list.append(d)
     conn.close()
-    return jsonify([dict(r) for r in rows]), 200
+    return jsonify(users_list), 200
+
+
+@app.route("/api/admin/users/<path:user_id>/requestable-roles", methods=["POST", "PUT"])
+def admin_update_requestable_roles(user_id):
+    """
+    Enables or disables per-user cross-role request permissions (default: disabled).
+    Admin-only. Completely denies/hides Developer & Admin targets.
+    """
+    admin_ctx, auth_err = require_admin_access()
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(force=True, silent=True) or {}
+    requested_list = data.get("requestable_roles")
+    if not isinstance(requested_list, list):
+        return jsonify({"error": "requestable_roles must be a list of roles"}), 400
+
+    filtered = sorted({str(r).strip() for r in requested_list if str(r).strip() in ALLOWED_FACILITY_ROLES})
+
+    conn = get_db()
+    target = conn.execute(
+        "SELECT id, email, role, facility_id FROM users WHERE id = ? OR lower(email) = lower(?)",
+        (user_id, user_id),
+    ).fetchone()
+
+    if not target or target["role"] in ("developer", "admin"):
+        conn.close()
+        return jsonify({"error": "Account unavailable for facility governance.", "code": "PERMISSION_DENIED"}), 403
+
+    conn.execute(
+        "UPDATE users SET requestable_roles = ? WHERE id = ?",
+        (json.dumps(filtered), target["id"]),
+    )
+    _record_role_audit(
+        conn,
+        actor_id=admin_ctx.get("actor_id"),
+        actor_email=admin_ctx.get("actor"),
+        target_user_id=target["id"],
+        target_email=target["email"],
+        target_role=target["role"] or "feature_user",
+        facility_id=target["facility_id"],
+        action="requestable_updated",
+        details={"requestable_roles": filtered},
+    )
+    conn.commit()
+    conn.close()
+
+    _sync_supabase_profile_fields(
+        target["id"],
+        target["email"],
+        {"requestable_roles": filtered},
+    )
+
+    return jsonify({
+        "status": "success",
+        "user_id": target["id"],
+        "email": target["email"],
+        "requestable_roles": filtered,
+    }), 200
+
+
+@app.route("/api/admin/users/<path:user_id>/grants", methods=["POST"])
+def admin_manage_grants(user_id):
+    """
+    Admin endpoint to assign primary role or add/revoke permanent or time-limited
+    cross-role grants (24h / 7d / custom) for Roles 1-3 + feature_user.
+    """
+    admin_ctx, auth_err = require_admin_access()
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(force=True, silent=True) or {}
+    action = str(data.get("action") or "add_grant").strip().lower()
+    target_role = str(data.get("role") or "").strip()
+    facility_id = str(data.get("facility_id") or "FACILITY-01").strip()
+    duration_type = str(data.get("duration_type") or data.get("duration") or "permanent").strip().lower()
+    custom_expires = data.get("expires_at")
+
+    if target_role not in ALLOWED_GOVERNED_ROLES:
+        return jsonify({"error": f"Invalid target role: {target_role}"}), 400
+
+    conn = get_db()
+    target = conn.execute(
+        "SELECT id, email, role, facility_id, granted_roles, active_role FROM users WHERE id = ? OR lower(email) = lower(?)",
+        (user_id, user_id),
+    ).fetchone()
+
+    if not target or target["role"] in ("developer", "admin"):
+        conn.close()
+        return jsonify({"error": "Account unavailable for facility governance.", "code": "PERMISSION_DENIED"}), 403
+
+    now = datetime.now(timezone.utc).isoformat()
+    active_grants, _ = _filter_active_grants(target["granted_roles"])
+    filtered_grants = [g for g in active_grants if g["role"] != target_role]
+    expires_at, norm_dur = _compute_expires_at(duration_type, custom_expires)
+    primary_role = target["role"] or "feature_user"
+    new_active_role = target["active_role"]
+    new_facility_id = target["facility_id"] or facility_id
+
+    if action == "set_primary":
+        primary_role = target_role
+        if target_role == "feature_user":
+            new_facility_id = None
+            filtered_grants = []
+            new_active_role = None
+        else:
+            new_active_role = target_role
+        conn.execute(
+            "UPDATE users SET role = ?, facility_id = ?, granted_roles = ?, active_role = ? WHERE id = ?",
+            (primary_role, new_facility_id, json.dumps(filtered_grants), new_active_role, target["id"]),
+        )
+        audit_action = "role_assigned"
+    elif action == "add_grant":
+        if target_role not in ALLOWED_FACILITY_ROLES:
+            conn.close()
+            return jsonify({"error": "Only operational facility roles can be added as cross-role grants."}), 400
+        filtered_grants.append({
+            "role": target_role,
+            "granted_at": now,
+            "expires_at": expires_at,
+            "duration_type": norm_dur,
+            "granted_by": admin_ctx["actor"],
+        })
+        conn.execute(
+            "UPDATE users SET granted_roles = ?, facility_id = COALESCE(facility_id, ?) WHERE id = ?",
+            (json.dumps(filtered_grants), new_facility_id, target["id"]),
+        )
+        audit_action = "grant_added"
+    elif action == "revoke_grant":
+        if new_active_role == target_role:
+            new_active_role = primary_role if primary_role in ALLOWED_FACILITY_ROLES else None
+        conn.execute(
+            "UPDATE users SET granted_roles = ?, active_role = ? WHERE id = ?",
+            (json.dumps(filtered_grants), new_active_role, target["id"]),
+        )
+        audit_action = "grant_revoked"
+        expires_at = None
+    else:
+        conn.close()
+        return jsonify({"error": f"Invalid grant action: {action}"}), 400
+
+    _record_role_audit(
+        conn,
+        actor_id=admin_ctx.get("actor_id"),
+        actor_email=admin_ctx.get("actor"),
+        target_user_id=target["id"],
+        target_email=target["email"],
+        target_role=target_role,
+        facility_id=new_facility_id,
+        action=audit_action,
+        duration_type=norm_dur,
+        expires_at=expires_at,
+    )
+    conn.commit()
+    conn.close()
+
+    _sync_supabase_profile_fields(
+        target["id"],
+        target["email"],
+        {
+            "role": primary_role,
+            "facility_id": new_facility_id,
+            "granted_roles": filtered_grants,
+            "active_role": new_active_role,
+        },
+    )
+
+    return jsonify({
+        "status": "success",
+        "action": audit_action,
+        "user_id": target["id"],
+        "email": target["email"],
+        "role": primary_role,
+        "facility_id": new_facility_id,
+        "granted_roles": filtered_grants,
+        "active_role": new_active_role,
+        "expires_at": expires_at,
+    }), 200
+
+
+@app.route("/api/admin/audit-logs", methods=["GET"])
+def get_admin_audit_logs():
+    """
+    Returns Admin approval/denial & RBAC governance logs.
+    Strictly excludes Developer accounts and role changes from SQL results.
+    """
+    _, auth_err = require_admin_access()
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT id, actor_email, target_user_id, target_email, target_role, facility_id, action, duration_type, expires_at, details, created_at
+        FROM role_audit_logs
+        WHERE target_role IN ('feature_user', 'technician', 'manager', 'auditor')
+          AND lower(actor_email) != 'developer'
+        ORDER BY id DESC
+        LIMIT 200
+    """).fetchall()
+    conn.close()
+
+    logs = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["details"] = json.loads(d.get("details") or "{}")
+        except Exception:
+            d["details"] = {}
+        logs.append(d)
+    return jsonify(logs), 200
+
+
+@app.route("/api/admin/overview", methods=["GET"])
+def get_admin_overview():
+    """
+    Facility role usage and governance summary for Admin Console.
+    Strictly excludes Developer role metrics and accounts.
+    """
+    admin_ctx, auth_err = require_admin_access()
+    if auth_err:
+        return auth_err
+
+    conn = get_db()
+    role_rows = conn.execute("""
+        SELECT role, COUNT(*) as cnt
+        FROM users
+        WHERE role IN ('feature_user', 'technician', 'manager', 'auditor')
+        GROUP BY role
+    """).fetchall()
+    role_counts = {r: 0 for r in ALLOWED_GOVERNED_ROLES}
+    for row in role_rows:
+        role_counts[row["role"]] = row["cnt"]
+
+    pending_cnt = conn.execute("""
+        SELECT COUNT(*) FROM role_requests rr
+        WHERE rr.status = 'pending'
+          AND rr.requested_role IN ('technician', 'manager', 'auditor')
+          AND NOT EXISTS (
+              SELECT 1 FROM users u
+              WHERE (u.id = rr.user_id OR lower(u.email) = lower(rr.email))
+                AND u.role IN ('developer', 'admin')
+          )
+    """).fetchone()[0]
+
+    wo_rows = conn.execute("SELECT status, assigned_to, COUNT(*) as cnt FROM work_orders GROUP BY status, assigned_to").fetchall()
+    maint_rows = conn.execute("SELECT status, COUNT(*) as cnt FROM maintenance_events GROUP BY status").fetchall()
+    audit_cnt = conn.execute("""
+        SELECT COUNT(*) FROM role_audit_logs
+        WHERE target_role IN ('feature_user', 'technician', 'manager', 'auditor')
+    """).fetchone()[0]
+    conn.close()
+
+    return jsonify({
+        "facility_id": admin_ctx.get("facility_id") or "FACILITY-01",
+        "role_counts": role_counts,
+        "pending_requests_count": pending_cnt,
+        "audit_logs_count": audit_cnt,
+        "work_order_activity": [dict(r) for r in wo_rows],
+        "maintenance_activity": [dict(r) for r in maint_rows],
+    }), 200
+
+
+# ====================================================================
+# DEVELOPER INFRASTRUCTURE & SERVICE MAINTENANCE (ISOLATED SCOPE)
+# ====================================================================
+
+@app.route("/api/developer/status", methods=["GET"])
+def get_developer_status():
+    """
+    Server/service diagnostic overview exclusively for the Developer role.
+    Exposes zero facility telemetry, zero work orders, and zero user/role data.
+    """
+    _, auth_err = require_developer_access()
+    if auth_err:
+        return auth_err
+
+    db_size = os.path.getsize(DATABASE) if os.path.exists(DATABASE) else 0
+    log_dir = app.config.get("LOG_DIR") or os.path.join(BACKEND_DIR, "logs")
+    log_files = [f for f in os.listdir(log_dir)] if os.path.isdir(log_dir) else []
+
+    journal_mode = "unknown"
+    try:
+        conn = get_db()
+        jm = conn.execute("PRAGMA journal_mode;").fetchone()
+        if jm:
+            journal_mode = str(jm[0])
+        conn.close()
+    except Exception:
+        pass
+
+    return jsonify({
+        "service": "aegis-backend",
+        "status": "healthy",
+        "server_started_at": SERVER_STARTED_AT,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "runtime": {
+            "python_version": platform.python_version(),
+            "platform": platform.platform(),
+        },
+        "database": {
+            "engine": "sqlite3",
+            "file": os.path.basename(DATABASE),
+            "size_bytes": db_size,
+            "journal_mode": journal_mode,
+        },
+        "logging": {
+            "log_files_count": len(log_files),
+            "log_filenames": sorted(log_files)[:20],
+        },
+        "integrations": {
+            "supabase_configured": bool(os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL")),
+            "jwt_secret_configured": bool(app.config.get("JWT_SECRET") or os.environ.get("SUPABASE_JWT_SECRET")),
+        },
+    }), 200
+
+
+@app.route("/api/developer/maintenance-check", methods=["POST"])
+def run_developer_maintenance_check():
+    """
+    Executes lightweight SQLite integrity & WAL health diagnostics for Developer maintenance.
+    """
+    _, auth_err = require_developer_access()
+    if auth_err:
+        return auth_err
+
+    integrity = "unknown"
+    try:
+        conn = get_db()
+        row = conn.execute("PRAGMA quick_check;").fetchone()
+        integrity = str(row[0]) if row else "unknown"
+        conn.close()
+    except Exception as exc:
+        integrity = f"error: {exc}"
+
+    return jsonify({
+        "status": "completed",
+        "database_quick_check": integrity,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }), 200
 
 
 # ====================================================================

@@ -19,7 +19,7 @@ import sys
 import sqlite3
 import argparse
 import json
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 
 from security import load_local_env, build_supabase_headers
 
@@ -32,8 +32,10 @@ ROLES = {
     "1": ("technician", "Field Technician", "Checklists, LOTO sign-off, work order execution"),
     "2": ("manager", "Operations Manager", "SCADA telemetry, automated PM calendar, triage dispatch"),
     "3": ("auditor", "Reliability Auditor", "ISO 10816 compliance, FFT spectral analysis, CSV audit export"),
-    "4": ("feature_user", "Feature Explorer", "Architecture specifications & educational documentation only")
+    "4": ("admin", "Admin (Facility Manager)", "Oversees facility Roles 1-3, request approvals & audit logs"),
+    "5": ("feature_user", "Feature Explorer", "Architecture specifications & educational documentation only"),
 }
+GOVERNED_ROLES = {"technician", "manager", "auditor", "feature_user"}
 
 
 def get_db():
@@ -52,6 +54,9 @@ def ensure_tables():
             avatar TEXT,
             role TEXT DEFAULT 'feature_user',
             facility_id TEXT,
+            requestable_roles TEXT DEFAULT '[]',
+            granted_roles TEXT DEFAULT '[]',
+            active_role TEXT,
             provider TEXT DEFAULT 'google',
             created_at TEXT,
             last_login TEXT
@@ -65,12 +70,38 @@ def ensure_tables():
             name TEXT,
             requested_role TEXT NOT NULL,
             facility_id TEXT DEFAULT 'FACILITY-01',
+            requested_duration TEXT DEFAULT 'permanent',
+            expires_at TEXT,
             status TEXT DEFAULT 'pending',
             created_at TEXT,
             reviewed_at TEXT,
             reviewed_by TEXT
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS role_audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_id TEXT,
+            actor_email TEXT NOT NULL,
+            target_user_id TEXT,
+            target_email TEXT NOT NULL,
+            target_role TEXT NOT NULL,
+            facility_id TEXT,
+            action TEXT NOT NULL,
+            duration_type TEXT,
+            expires_at TEXT,
+            details TEXT DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )
+    """)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+    for c_name, c_def in [
+        ("requestable_roles", "TEXT DEFAULT '[]'"),
+        ("granted_roles", "TEXT DEFAULT '[]'"),
+        ("active_role", "TEXT"),
+    ]:
+        if c_name not in cols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {c_name} {c_def}")
     conn.commit()
     deduplicate_users(conn)
     conn.close()
@@ -140,27 +171,56 @@ def deduplicate_users(conn):
 def list_pending_requests():
     ensure_tables()
     conn = get_db()
-    cursor = conn.execute("SELECT * FROM role_requests WHERE status = 'pending' ORDER BY id ASC")
-    rows = cursor.fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def list_users():
-    ensure_tables()
-    conn = get_db()
     cursor = conn.execute("""
-        SELECT id, email, name, role, facility_id, last_login 
-        FROM users 
-        GROUP BY lower(email)
-        ORDER BY last_login DESC
+        SELECT rr.* FROM role_requests rr
+        WHERE rr.status = 'pending'
+          AND rr.requested_role IN ('technician', 'manager', 'auditor')
+          AND NOT EXISTS (
+              SELECT 1 FROM users u
+              WHERE (u.id = rr.user_id OR lower(u.email) = lower(rr.email))
+                AND u.role IN ('developer', 'admin')
+          )
+        ORDER BY rr.id ASC
     """)
     rows = cursor.fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
-def review_request(identifier, action="approve"):
+def list_users(include_developer=False):
+    ensure_tables()
+    conn = get_db()
+    if include_developer:
+        cursor = conn.execute("""
+            SELECT id, email, name, role, facility_id, requestable_roles, granted_roles, last_login
+            FROM users
+            GROUP BY lower(email)
+            ORDER BY last_login DESC
+        """)
+    else:
+        cursor = conn.execute("""
+            SELECT id, email, name, role, facility_id, requestable_roles, granted_roles, last_login
+            FROM users
+            WHERE role IN ('feature_user', 'technician', 'manager', 'auditor', 'admin')
+            GROUP BY lower(email)
+            ORDER BY last_login DESC
+        """)
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def _compute_cli_expiry(duration="permanent"):
+    dur = (duration or "permanent").strip().lower()
+    now_utc = datetime.now(timezone.utc)
+    if dur == "24h":
+        return (now_utc + timedelta(hours=24)).isoformat(), "24h"
+    if dur == "7d":
+        return (now_utc + timedelta(days=7)).isoformat(), "7d"
+    return None, "permanent"
+
+
+def review_request(identifier, action="approve", duration="permanent"):
     ensure_tables()
     conn = get_db()
     if isinstance(identifier, int) or str(identifier).isdigit():
@@ -176,39 +236,69 @@ def review_request(identifier, action="approve"):
         return None
 
     req = dict(req)
-    target_email = req["email"]
+    target_email = req["email"].lower()
     target_role = req["requested_role"]
     facility_id = req["facility_id"] or "FACILITY-01"
-    now = datetime.now().isoformat()
+    now = datetime.now(timezone.utc).isoformat()
+    expires_at, norm_dur = _compute_cli_expiry(duration)
+
+    existing_user = conn.execute(
+        "SELECT id, role, granted_roles, active_role FROM users WHERE lower(email) = ? OR id = ?",
+        (target_email, req["user_id"] or target_email),
+    ).fetchone()
+    if existing_user and existing_user["role"] == "developer":
+        conn.close()
+        return None
 
     if action == "approve":
         status = "approved"
-        cursor = conn.execute("SELECT id FROM users WHERE lower(email) = ? OR id = ?", (target_email, req["user_id"] or target_email))
-        existing_user = cursor.fetchone()
+        try:
+            existing_grants = json.loads(existing_user["granted_roles"]) if existing_user and existing_user["granted_roles"] else []
+        except Exception:
+            existing_grants = []
+        updated_grants = [g for g in existing_grants if isinstance(g, dict) and g.get("role") != target_role]
+        updated_grants.append({
+            "role": target_role,
+            "granted_at": now,
+            "expires_at": expires_at,
+            "duration_type": norm_dur,
+            "granted_by": "CLI Administrator",
+        })
         if existing_user:
+            primary_role = target_role if (existing_user["role"] in (None, "", "feature_user") and norm_dur == "permanent") else (existing_user["role"] or "feature_user")
+            active_role = target_role if existing_user["role"] in (None, "", "feature_user") else (existing_user["active_role"] or existing_user["role"])
             conn.execute("""
                 UPDATE users
-                SET role = ?, facility_id = ?, last_login = ?
-                WHERE lower(email) = ? OR id = ?
-            """, (target_role, facility_id, now, target_email, req["user_id"] or target_email))
+                SET role = ?, facility_id = COALESCE(facility_id, ?), granted_roles = ?, active_role = ?, last_login = ?
+                WHERE id = ?
+            """, (primary_role, facility_id, json.dumps(updated_grants), active_role, now, existing_user["id"]))
+            target_uid = existing_user["id"]
         else:
+            primary_role = target_role if norm_dur == "permanent" else "feature_user"
+            target_uid = req["user_id"] or target_email
             conn.execute("""
-                INSERT INTO users (id, email, name, role, facility_id, provider, created_at, last_login)
-                VALUES (?, ?, ?, ?, ?, 'google', ?, ?)
-            """, (req["user_id"] or target_email, target_email, req["name"] or target_email.split("@")[0], target_role, facility_id, now, now))
+                INSERT INTO users (id, email, name, role, facility_id, requestable_roles, granted_roles, active_role, provider, created_at, last_login)
+                VALUES (?, ?, ?, ?, ?, '[]', ?, ?, 'google', ?, ?)
+            """, (target_uid, target_email, req["name"] or target_email.split("@")[0], primary_role, facility_id, json.dumps(updated_grants), target_role, now, now))
     else:
         status = "rejected"
+        target_uid = existing_user["id"] if existing_user else (req["user_id"] or target_email)
+        expires_at = None
 
     conn.execute("""
         UPDATE role_requests
-        SET status = ?, reviewed_at = ?, reviewed_by = 'Administrator'
+        SET status = ?, expires_at = ?, reviewed_at = ?, reviewed_by = 'CLI Administrator'
         WHERE id = ?
-    """, (status, now, req["id"]))
+    """, (status, expires_at, now, req["id"]))
+    conn.execute("""
+        INSERT INTO role_audit_logs (actor_id, actor_email, target_user_id, target_email, target_role, facility_id, action, duration_type, expires_at, details, created_at)
+        VALUES ('cli', 'CLI Administrator', ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+    """, (target_uid, target_email, target_role, facility_id, status, norm_dur, expires_at, now))
     conn.commit()
     conn.close()
 
     if action == "approve":
-        sync_supabase_profile(req["user_id"] or target_email, target_email, target_role, facility_id)
+        sync_supabase_profile(target_uid, target_email, primary_role, facility_id)
 
     return {
         "id": req["id"],
@@ -219,44 +309,99 @@ def review_request(identifier, action="approve"):
     }
 
 
-def assign_role_db(email, role, facility_id="FACILITY-01"):
+def assign_role_db(email, role, facility_id="FACILITY-01", allow_developer=False, full_dev_access=False, initial_active_role=None):
     ensure_tables()
     email = email.strip().lower()
     role = role.strip()
+    if role == "developer" and not allow_developer:
+        raise ValueError("Assigning the isolated 'developer' role requires explicit --allow-developer confirmation.")
+
+    granted_roles_list = []
     if role == "feature_user":
         facility_id = None
+    elif role == "developer":
+        if full_dev_access:
+            facility_id = facility_id or "FACILITY-01"
+            now_iso = datetime.now(timezone.utc).isoformat()
+            granted_roles_list = [
+                {"role": r, "granted_at": now_iso, "expires_at": None, "duration_type": "permanent", "granted_by": "CLI Owner Provision"}
+                for r in ["manager", "admin", "technician", "auditor"]
+            ]
+        else:
+            facility_id = None
     elif not facility_id:
         facility_id = "FACILITY-01"
 
-    now = datetime.now().isoformat()
+    now = datetime.now(timezone.utc).isoformat()
     conn = get_db()
     cursor = conn.execute("SELECT id, name FROM users WHERE lower(email) = ?", (email,))
     existing = cursor.fetchone()
+    if initial_active_role:
+        active_role = initial_active_role
+    elif role == "developer" and full_dev_access:
+        active_role = "manager"
+    elif role in ("technician", "manager", "auditor"):
+        active_role = role
+    else:
+        active_role = None
+
+    granted_json = json.dumps(granted_roles_list)
 
     if existing:
         user_id = existing["id"]
         conn.execute("""
             UPDATE users
-            SET role = ?, facility_id = ?, last_login = ?
+            SET role = ?, facility_id = ?, granted_roles = ?, active_role = ?, last_login = ?
             WHERE id = ? OR lower(email) = ?
-        """, (role, facility_id, now, user_id, email))
+        """, (role, facility_id, granted_json, active_role, now, user_id, email))
     else:
         user_id = email
         name = email.split("@")[0]
         conn.execute("""
-            INSERT INTO users (id, email, name, role, facility_id, provider, created_at, last_login)
-            VALUES (?, ?, ?, ?, ?, 'google', ?, ?)
-        """, (user_id, email, name, role, facility_id, now, now))
+            INSERT INTO users (id, email, name, role, facility_id, requestable_roles, granted_roles, active_role, provider, created_at, last_login)
+            VALUES (?, ?, ?, ?, ?, '[]', ?, ?, 'google', ?, ?)
+        """, (user_id, email, name, role, facility_id, granted_json, active_role, now, now))
+
+    # Never log 'developer' in Admin-visible audit logs
+    if role in GOVERNED_ROLES:
+        conn.execute("""
+            INSERT INTO role_audit_logs (actor_id, actor_email, target_user_id, target_email, target_role, facility_id, action, duration_type, details, created_at)
+            VALUES ('cli', 'CLI Administrator', ?, ?, ?, ?, 'role_assigned', 'permanent', '{}', ?)
+        """, (user_id, email, role, facility_id, now))
 
     conn.commit()
     conn.close()
 
-    sync_supabase_profile(user_id, email, role, facility_id)
+    # Sync full fields with Supabase
+    sb_url = (os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL") or "").strip()
+    sb_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if sb_url and sb_key:
+        try:
+            import urllib.request
+            filter_param = f"id=eq.{user_id}" if "@" not in str(user_id) else f"email=eq.{email}"
+            req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?{filter_param}"
+            headers = build_supabase_headers(sb_key, {
+                "Content-Type": "application/json",
+                "Prefer": "return=representation",
+            })
+            patch_body = {
+                "role": role,
+                "facility_id": facility_id,
+                "granted_roles": granted_roles_list,
+                "active_role": active_role,
+                "updated_at": now,
+            }
+            req = urllib.request.Request(req_url, data=json.dumps(patch_body).encode("utf-8"), headers=headers, method="PATCH")
+            urllib.request.urlopen(req, timeout=5).close()
+        except Exception as exc:
+            print(f"   [Supabase Sync Notice] Could not update Supabase: {exc}")
 
     return {
         "email": email,
         "role": role,
-        "facility_id": facility_id
+        "facility_id": facility_id,
+        "granted_roles": granted_roles_list,
+        "active_role": active_role,
     }
 
 
@@ -341,9 +486,10 @@ def interactive_menu():
     print("  [1] Field Technician       (Checklists, LOTO sign-off, work orders)")
     print("  [2] Operations Manager     (SCADA telemetry, calendar scheduling, triage)")
     print("  [3] Reliability Auditor    (ISO 10816 compliance, FFT spectral analysis)")
-    print("  [4] Feature Explorer       (Platform architecture specifications only)")
+    print("  [4] Admin                  (Facility gatekeeper for Roles 1-3 & approvals)")
+    print("  [5] Feature Explorer       (Platform architecture specifications only)")
 
-    role_choice = input("Enter choice [1-4] (default: 2): ").strip() or "2"
+    role_choice = input("Enter choice [1-5] (default: 2): ").strip() or "2"
     if role_choice not in ROLES:
         print("Invalid choice, defaulting to Operations Manager.")
         role_choice = "2"
@@ -377,15 +523,24 @@ def main():
     parser = argparse.ArgumentParser(description="AEGIS Role Governance & Access Control Tool")
     parser.add_argument("--approve", help="Approve pending request for user email or request ID")
     parser.add_argument("--reject", help="Reject pending request for user email or request ID")
+    parser.add_argument("--duration", choices=["permanent", "24h", "7d"], default="permanent", help="Grant duration when approving via CLI")
     parser.add_argument("--pending", action="store_true", help="List all pending access requests")
-    parser.add_argument("--users", "--list", dest="list_users", action="store_true", help="List registered user accounts")
+    parser.add_argument("--users", "--list", dest="list_users", action="store_true", help="List registered facility user accounts (excludes developer)")
+    parser.add_argument("--include-developer", action="store_true", help="Include isolated developer accounts in CLI server listing")
     parser.add_argument("--email", help="Account email address (for manual assignment)")
-    parser.add_argument("--role", choices=["technician", "manager", "auditor", "feature_user"], help="Role to assign manually")
+    parser.add_argument("--role", choices=["technician", "manager", "auditor", "admin", "developer", "feature_user"], help="Role to assign manually")
+    parser.add_argument("--allow-developer", action="store_true", help="Explicit confirmation flag required to provision isolated developer role")
+    parser.add_argument("--full-dev-access", action="store_true", help="Grant DB-backed multi-workspace access (admin, manager, technician, auditor) alongside developer role")
+    parser.add_argument("--active-role", help="Optional initial active workspace role when provisioning multi-role access")
     parser.add_argument("--facility", default="FACILITY-01", help="Facility ID (default: FACILITY-01)")
     args = parser.parse_args()
 
     if args.list_users:
-        show_users_list()
+        users = list_users(include_developer=args.include_developer)
+        print("\nRegistered User Accounts:")
+        for idx, u in enumerate(users, 1):
+            print(f"  [{idx}] {u['email']} | {u.get('role', 'feature_user').upper()} | {u.get('facility_id') or 'None'}")
+        print()
     elif args.pending:
         pending = list_pending_requests()
         print(f"\nPending Access Requests: {len(pending)}")
@@ -393,9 +548,9 @@ def main():
             print(f"  ID: {req['id']} | Email: {req['email']} | Requested: {req['requested_role']} | Facility: {req.get('facility_id')}")
         print()
     elif args.approve:
-        res = review_request(args.approve, action="approve")
+        res = review_request(args.approve, action="approve", duration=args.duration)
         if res:
-            print(f"Success: Approved request for {res['email']} -> {res['role']} ({res['facility_id']})")
+            print(f"Success: Approved request for {res['email']} -> {res['role']} ({res['facility_id']}, duration={args.duration})")
         else:
             print(f"Error: No pending request found for '{args.approve}'")
     elif args.reject:
@@ -405,8 +560,15 @@ def main():
         else:
             print(f"Error: No pending request found for '{args.reject}'")
     elif args.email and args.role:
-        res = assign_role_db(args.email, args.role, args.facility)
-        print(f"Success: Assigned '{res['role']}' to {res['email']} (Facility: {res['facility_id']})")
+        res = assign_role_db(
+            args.email,
+            args.role,
+            args.facility,
+            allow_developer=args.allow_developer,
+            full_dev_access=args.full_dev_access,
+            initial_active_role=args.active_role,
+        )
+        print(f"Success: Assigned '{res['role']}' to {res['email']} (Facility: {res['facility_id']}, Active: {res.get('active_role')})")
     else:
         interactive_menu()
 

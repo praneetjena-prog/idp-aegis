@@ -65,6 +65,37 @@ export const ROLES = {
       '7–14 days RUL (Remaining Useful Life) verification',
       'Compliance reporting & raw CSV/JSON audit trails'
     ]
+  },
+  admin: {
+    id: 'admin',
+    name: 'Facility Admin',
+    shortName: 'Admin',
+    badge: 'FACILITY ADMIN',
+    color: '#7B3FE4',
+    badgeClass: 'bg-[#7B3FE4]/15 text-[#7B3FE4] border-[#7B3FE4]/30',
+    accentBg: 'bg-[#7B3FE4]/10',
+    description: 'Gatekeeper overseeing facility operational roles, per-user cross-role permissions, time-limited grants, and audit trails.',
+    responsibilities: [
+      'Monitor active facility roles and operational workload',
+      'Enable or restrict per-user cross-role request permissions',
+      'Approve or deny role requests with permanent or time-limited expiry',
+      'Audit all role governance changes across facility staff'
+    ]
+  },
+  developer: {
+    id: 'developer',
+    name: 'Platform Developer',
+    shortName: 'Developer',
+    badge: 'SERVER MAINTENANCE',
+    color: '#475569',
+    badgeClass: 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
+    accentBg: 'bg-slate-500/10',
+    description: 'Isolated infrastructure maintenance scope limited to server runtime health, database diagnostics, and service updates.',
+    responsibilities: [
+      'Server runtime, dependency, and environment verification',
+      'SQLite/WAL integrity diagnostics and service logs',
+      'Platform updates without routine access to facility telemetry'
+    ]
   }
 };
 
@@ -132,11 +163,95 @@ export const ROLE_PERMISSIONS = {
     badgeTitle: 'RELIABILITY AUDITOR • READ-ONLY COMPLIANCE & ISO 10816',
     bannerText: 'Auditor Compliance Mode Active (Read-Only) • Mutation actions locked. Highlighting ISO 10816 Class II vibration severity zones, model explainability, and raw audit exports.',
     focusArea: 'ISO 10816 Compliance & Audit'
+  },
+  admin: {
+    canDispatchWorkOrders: false,
+    canSignLOTO: false,
+    canPrintFieldSheet: false,
+    canScanQR: false,
+    canManageSchedules: false,
+    canEditThresholds: false,
+    canClearWorkOrders: false,
+    showMacroFinancialMetrics: false,
+    showIso10816Compliance: false,
+    showModelExplainability: false,
+    canManageFacilityRoles: true,
+    isReadOnly: false,
+    badgeTitle: 'FACILITY ADMIN • ACCESS GATEKEEPER & USAGE MONITOR',
+    bannerText: 'Admin Governance Mode Active • Overseeing facility roles, cross-role request permissions, grants, and audit logs.',
+    focusArea: 'Role Governance & Usage Monitoring'
+  },
+  developer: {
+    canDispatchWorkOrders: false,
+    canSignLOTO: false,
+    canPrintFieldSheet: false,
+    canScanQR: false,
+    canManageSchedules: false,
+    canEditThresholds: false,
+    canClearWorkOrders: false,
+    showMacroFinancialMetrics: false,
+    showIso10816Compliance: false,
+    showModelExplainability: false,
+    canAccessServerMaintenance: true,
+    isReadOnly: true,
+    badgeTitle: 'PLATFORM DEVELOPER • INFRASTRUCTURE MAINTENANCE ONLY',
+    bannerText: 'Isolated Maintenance Mode • Access restricted to server health, updates, and diagnostics.',
+    focusArea: 'Infrastructure & Updates'
   }
 };
 
 const ALLOWED_FACILITY_ROLES = ['technician', 'manager', 'auditor'];
-const ALLOWED_ROLES = ['technician', 'manager', 'auditor', 'feature_user'];
+const ALLOWED_ROLES = ['technician', 'manager', 'auditor', 'admin', 'developer', 'feature_user'];
+
+function filterActiveGrants(rawGrants) {
+  if (!Array.isArray(rawGrants)) return [];
+  const now = Date.now();
+  const seen = new Set();
+  const validGrantRoles = new Set(['technician', 'manager', 'auditor', 'admin']);
+  const result = [];
+  for (const g of rawGrants) {
+    if (!g || typeof g !== 'object') continue;
+    const r = String(g.role || '').trim();
+    if (!validGrantRoles.has(r) || seen.has(r)) continue;
+    if (g.expires_at) {
+      const expMs = new Date(g.expires_at).getTime();
+      if (!Number.isNaN(expMs) && expMs <= now) continue;
+    }
+    seen.add(r);
+    result.push({
+      role: r,
+      granted_at: g.granted_at || null,
+      expires_at: g.expires_at || null,
+      duration_type: g.duration_type || (g.expires_at ? 'custom' : 'permanent'),
+      granted_by: g.granted_by || null,
+    });
+  }
+  return result;
+}
+
+function resolveEffectiveRole(primaryRole, activeGrants, requestedActiveRole) {
+  const grantSet = new Set((activeGrants || []).map((g) => g.role));
+  if (primaryRole === 'admin') return 'admin';
+  if (primaryRole === 'developer') {
+    if (requestedActiveRole === 'developer') return 'developer';
+    if (requestedActiveRole && grantSet.has(requestedActiveRole)) return requestedActiveRole;
+    return 'developer';
+  }
+  if (requestedActiveRole) {
+    if (requestedActiveRole === primaryRole && ALLOWED_FACILITY_ROLES.includes(primaryRole)) {
+      return primaryRole;
+    }
+    if (grantSet.has(requestedActiveRole) && ALLOWED_FACILITY_ROLES.includes(requestedActiveRole)) {
+      return requestedActiveRole;
+    }
+  }
+  if (ALLOWED_FACILITY_ROLES.includes(primaryRole)) return primaryRole;
+  if (primaryRole === 'feature_user' && activeGrants?.length > 0) {
+    const firstFacility = activeGrants.find((g) => ALLOWED_FACILITY_ROLES.includes(g.role));
+    if (firstFacility) return firstFacility.role;
+  }
+  return 'feature_user';
+}
 
 const AuthContext = createContext(null);
 
@@ -170,12 +285,21 @@ export function AuthProvider({ children }) {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, email, full_name, avatar_url, role, facility_id')
+        .select('id, email, full_name, avatar_url, role, facility_id, requestable_roles, granted_roles, active_role')
         .eq('id', session.user.id)
         .maybeSingle();
 
       if (error) {
-        console.warn('[AEGIS Auth] Database profile lookup error, failing closed to feature_user:', error);
+        const fallback = await supabase
+          .from('profiles')
+          .select('id, email, full_name, avatar_url, role, facility_id')
+          .eq('id', session.user.id)
+          .maybeSingle();
+        if (fallback.error) {
+          console.warn('[AEGIS Auth] Database profile lookup error, failing closed to feature_user:', fallback.error);
+        } else {
+          dbProfile = fallback.data;
+        }
       } else {
         dbProfile = data;
       }
@@ -184,12 +308,18 @@ export function AuthProvider({ children }) {
     }
 
     // Role resolution: strictly from public.profiles table against explicit allowlist
-    let role = 'feature_user';
+    let primaryRole = 'feature_user';
     if (dbProfile?.role && ALLOWED_ROLES.includes(dbProfile.role)) {
-      role = dbProfile.role;
+      primaryRole = dbProfile.role;
     }
 
-    // Facility resolution: facility role MUST be bound to valid non-empty facility_id
+    let requestableRoles = Array.isArray(dbProfile?.requestable_roles)
+      ? dbProfile.requestable_roles.filter((r) => ALLOWED_FACILITY_ROLES.includes(r))
+      : [];
+    let grantedRoles = filterActiveGrants(dbProfile?.granted_roles);
+    let role = resolveEffectiveRole(primaryRole, grantedRoles, dbProfile?.active_role);
+
+    // Facility resolution: active role MUST be an operational role bound to valid non-empty facility_id
     const rawFacilityId = dbProfile?.facility_id ? String(dbProfile.facility_id).trim() : null;
     let facilityId = rawFacilityId || null;
     let hasFacilityAccess = Boolean(facilityId && ALLOWED_FACILITY_ROLES.includes(role));
@@ -226,9 +356,23 @@ export function AuthProvider({ children }) {
       });
       if (syncRes?.ok) {
         const syncData = await syncRes.json();
-        if (syncData?.user?.role && ALLOWED_ROLES.includes(syncData.user.role) && syncData.user.role !== 'feature_user') {
-          role = syncData.user.role;
-          facilityId = syncData.user.facility_id ? String(syncData.user.facility_id).trim() : 'FACILITY-01';
+        const srvUser = syncData?.user;
+        if (srvUser) {
+          const srvPrimary = srvUser.primary_role || srvUser.role;
+          if (Array.isArray(srvUser.requestable_roles) && !requestableRoles.length) {
+            requestableRoles = srvUser.requestable_roles.filter((r) => ALLOWED_FACILITY_ROLES.includes(r));
+          }
+          if (Array.isArray(srvUser.granted_roles) && !grantedRoles.length) {
+            grantedRoles = filterActiveGrants(srvUser.granted_roles);
+          }
+          if (srvPrimary && ALLOWED_ROLES.includes(srvPrimary) && primaryRole === 'feature_user' && srvPrimary !== 'feature_user') {
+            primaryRole = srvPrimary;
+            facilityId = srvUser.facility_id ? String(srvUser.facility_id).trim() : (srvPrimary === 'developer' && !grantedRoles.length ? null : 'FACILITY-01');
+            role = resolveEffectiveRole(primaryRole, grantedRoles, srvUser.active_role || srvUser.role);
+          } else if (srvUser.role && ALLOWED_FACILITY_ROLES.includes(srvUser.role) && role === 'feature_user') {
+            role = resolveEffectiveRole(primaryRole, grantedRoles, srvUser.active_role || srvUser.role);
+            if (!facilityId && srvUser.facility_id) facilityId = String(srvUser.facility_id).trim();
+          }
           hasFacilityAccess = Boolean(facilityId && ALLOWED_FACILITY_ROLES.includes(role));
         }
       }
@@ -236,7 +380,7 @@ export function AuthProvider({ children }) {
       // Backend sync is fail-safe
     }
 
-    // Resolve pending access request status strictly from authenticated backend API
+    // Resolve pending access request status from backend API or Supabase table
     let activePending = null;
     try {
       const statusRes = await apiFetch(`/api/roles/request-status?email=${encodeURIComponent(normalizedEmail)}`, {
@@ -250,12 +394,30 @@ export function AuthProvider({ children }) {
             activePending = {
               role: req.requested_role,
               facilityId: req.facility_id || 'FACILITY-01',
+              duration: req.requested_duration || 'permanent',
               status: 'pending',
               requestedAt: req.created_at
             };
           } else if (req.status !== 'pending' || req.requested_role === role) {
             activePending = null;
           }
+        }
+      } else {
+        const { data: sbReq } = await supabase
+          .from('role_requests')
+          .select('id, requested_role, facility_id, requested_duration, status, created_at')
+          .eq('user_id', session.user.id)
+          .order('id', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (sbReq?.status === 'pending' && sbReq.requested_role !== role) {
+          activePending = {
+            role: sbReq.requested_role,
+            facilityId: sbReq.facility_id || 'FACILITY-01',
+            duration: sbReq.requested_duration || 'permanent',
+            status: 'pending',
+            requestedAt: sbReq.created_at
+          };
         }
       }
     } catch {
@@ -270,8 +432,14 @@ export function AuthProvider({ children }) {
       email: session.user.email,
       avatar: avatarUrl,
       role,
+      primaryRole,
+      activeRole: role,
+      requestableRoles,
+      grantedRoles,
       facility_id: facilityId,
       hasFacilityAccess,
+      isAdmin: role === 'admin',
+      isDeveloper: role === 'developer',
       provider: 'google',
       signedInAt: session.user.last_sign_in_at || new Date().toISOString()
     };
@@ -358,18 +526,32 @@ export function AuthProvider({ children }) {
         { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${user.id}` },
         (payload) => {
           if (payload.new) {
-            const updatedRole = ALLOWED_ROLES.includes(payload.new.role) ? payload.new.role : 'feature_user';
+            const updatedPrimaryRole = ALLOWED_ROLES.includes(payload.new.role) ? payload.new.role : 'feature_user';
+            const updatedRequestable = Array.isArray(payload.new.requestable_roles)
+              ? payload.new.requestable_roles.filter((r) => ALLOWED_FACILITY_ROLES.includes(r))
+              : [];
+            const updatedGrants = filterActiveGrants(payload.new.granted_roles);
+            const updatedRole = resolveEffectiveRole(updatedPrimaryRole, updatedGrants, payload.new.active_role);
             const rawUpdatedFacilityId = payload.new.facility_id ? String(payload.new.facility_id).trim() : null;
             const updatedFacilityId = rawUpdatedFacilityId || null;
-            const updatedHasFacilityAccess = Boolean(updatedFacilityId && ALLOWED_FACILITY_ROLES.includes(updatedRole));
+            const updatedHasFacilityAccess = Boolean(
+              updatedFacilityId &&
+              ALLOWED_FACILITY_ROLES.includes(updatedRole)
+            );
 
             setUser(prev => {
               if (!prev || prev.id !== user.id) return prev;
               return {
                 ...prev,
                 role: updatedRole,
+                primaryRole: updatedPrimaryRole,
+                activeRole: updatedRole,
+                requestableRoles: updatedRequestable,
+                grantedRoles: updatedGrants,
                 facility_id: updatedFacilityId,
                 hasFacilityAccess: updatedHasFacilityAccess,
+                isAdmin: updatedRole === 'admin',
+                isDeveloper: updatedRole === 'developer',
                 name: payload.new.full_name || prev.name,
                 avatar: payload.new.avatar_url || prev.avatar
               };
@@ -402,7 +584,65 @@ export function AuthProvider({ children }) {
   }, []);
 
   /**
-   * Privileged role assignment request to the backend (Manager/Admin only).
+   * Switches active working role strictly among user's own primary facility role
+   * and Admin-granted, non-expired cross-role grants.
+   */
+  const switchActiveRole = useCallback(async (targetRole) => {
+    if (!user) throw new Error('Authentication required.');
+    const activeGrants = filterActiveGrants(user.grantedRoles);
+    const allowedSet = new Set(activeGrants.map((g) => g.role));
+    if (ALLOWED_FACILITY_ROLES.includes(user.primaryRole) || user.primaryRole === 'developer') {
+      allowedSet.add(user.primaryRole);
+    }
+
+    if (!allowedSet.has(targetRole)) {
+      throw new Error('You do not hold an active grant for that role.');
+    }
+
+    if (isSupabaseConfigured && supabase?.rpc) {
+      const { error } = await supabase.rpc('switch_active_role', { p_target_role: targetRole });
+      if (error && !/Could not find the function/i.test(error.message || '')) {
+        throw new Error(error.message);
+      }
+    }
+
+    const res = await apiFetch('/api/users/switch-active-role', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: targetRole })
+    });
+    if (res && !res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `Failed to switch active role (HTTP ${res.status})`);
+    }
+
+    setUser(prev => {
+      if (!prev) return prev;
+      const grantsNow = filterActiveGrants(prev.grantedRoles);
+      const nextHasFacilityAccess = Boolean(
+        prev.facility_id &&
+        ALLOWED_FACILITY_ROLES.includes(targetRole)
+      );
+      return {
+        ...prev,
+        role: targetRole,
+        activeRole: targetRole,
+        grantedRoles: grantsNow,
+        hasFacilityAccess: nextHasFacilityAccess,
+        isAdmin: targetRole === 'admin',
+        isDeveloper: targetRole === 'developer'
+      };
+    });
+
+    if (typeof window !== 'undefined' && ALLOWED_FACILITY_ROLES.includes(targetRole)) {
+      if (!window.location.hash || window.location.hash === '#home' || window.location.hash === '#platform') {
+        window.location.hash = '#console';
+      }
+    }
+  }, [user, isSupabaseConfigured]);
+
+  /**
+   * Privileged role assignment request to the backend (Admin only).
    * Requires server authorization; never persists or trusts client-side role elevation.
    */
   const assignUserRole = useCallback(async ({ email, id, role, facilityId }) => {
@@ -423,7 +663,7 @@ export function AuthProvider({ children }) {
       })
     });
     if (!res) {
-      throw new Error('Backend API unavailable. Role provisioning requires an authorized backend server or Supabase Administrator.');
+      throw new Error('Backend API unavailable. Role provisioning requires an authorized Admin server or Supabase Administrator.');
     }
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
@@ -441,6 +681,8 @@ export function AuthProvider({ children }) {
         return {
           ...prev,
           role: updatedRole,
+          primaryRole: updatedRole,
+          activeRole: updatedRole,
           facility_id: updatedFacilityId,
           hasFacilityAccess: updatedHasFacilityAccess
         };
@@ -451,10 +693,10 @@ export function AuthProvider({ children }) {
   }, [user?.email, user?.id]);
 
   /**
-   * Submits an access request for an operational role to the backend.
-   * Queues the request for higher-level authority verification.
+   * Submits an access request for an Admin-permitted operational role.
+   * Disabled by default unless the role exists in user.requestableRoles.
    */
-  const requestRoleAccess = useCallback(async ({ email, id, name, role, facilityId }) => {
+  const requestRoleAccess = useCallback(async ({ email, id, name, role, facilityId, duration = 'permanent' }) => {
     const targetEmail = email || user?.email;
     const targetId = id || user?.id;
     const targetName = name || user?.name;
@@ -462,13 +704,30 @@ export function AuthProvider({ children }) {
       throw new Error('No user email available for access request.');
     }
 
+    const targetRole = role || user?.requestableRoles?.[0];
+    if (!targetRole || !(user?.requestableRoles || []).includes(targetRole)) {
+      throw new Error('Cross-role access requests are disabled for your account unless enabled by an Admin.');
+    }
+
     const reqPayload = {
       email: targetEmail,
       id: targetId,
       name: targetName,
-      role: role || 'technician',
-      facility_id: facilityId || 'FACILITY-01'
+      role: targetRole,
+      facility_id: facilityId || user?.facility_id || 'FACILITY-01',
+      requested_duration: duration
     };
+
+    if (isSupabaseConfigured && supabase?.rpc) {
+      const { error } = await supabase.rpc('submit_role_request', {
+        p_requested_role: targetRole,
+        p_facility_id: reqPayload.facility_id,
+        p_requested_duration: duration
+      });
+      if (error && !/Could not find the function/i.test(error.message || '')) {
+        throw new Error(error.message);
+      }
+    }
 
     const res = await apiFetch('/api/roles/request-access', {
       method: 'POST',
@@ -477,7 +736,15 @@ export function AuthProvider({ children }) {
     });
 
     if (!res) {
-      throw new Error('Backend API unavailable in static deployment. Contact your facility administrator to update your role in Supabase profiles.');
+      const reqState = {
+        role: reqPayload.role,
+        facilityId: reqPayload.facility_id,
+        duration,
+        status: 'pending',
+        requestedAt: new Date().toISOString()
+      };
+      setPendingRequest(reqState);
+      return { status: 'pending', request: reqState, message: 'Access request queued for Admin review.' };
     }
 
     const backendData = await res.json().catch(() => ({}));
@@ -488,16 +755,24 @@ export function AuthProvider({ children }) {
     const reqState = {
       role: reqPayload.role,
       facilityId: reqPayload.facility_id,
+      duration,
       status: 'pending',
       requestedAt: new Date().toISOString()
     };
 
     setPendingRequest(reqState);
     return backendData;
-  }, [user?.email, user?.id, user?.name]);
+  }, [user?.email, user?.id, user?.name, user?.facility_id, user?.requestableRoles, isSupabaseConfigured]);
 
   const cancelRoleRequest = useCallback(async () => {
     setPendingRequest(null);
+    if (isSupabaseConfigured && supabase?.rpc) {
+      try {
+        await supabase.rpc('withdraw_role_request');
+      } catch {
+        // ignore if function not yet migrated
+      }
+    }
     try {
       await apiFetch('/api/roles/withdraw-request', {
         method: 'POST',
@@ -506,7 +781,7 @@ export function AuthProvider({ children }) {
     } catch {
       // ignore offline
     }
-  }, []);
+  }, [isSupabaseConfigured]);
 
   /**
    * Starts the real Google OAuth flow through Supabase Auth.
@@ -570,8 +845,14 @@ export function AuthProvider({ children }) {
   const value = {
     user,
     role: user?.role || null,
+    primaryRole: user?.primaryRole || user?.role || null,
+    activeRole: user?.activeRole || user?.role || null,
+    requestableRoles: user?.requestableRoles || [],
+    grantedRoles: user?.grantedRoles || [],
     facilityId: user?.facility_id || null,
     hasFacilityAccess: Boolean(user?.hasFacilityAccess),
+    isAdmin: Boolean(user?.isAdmin),
+    isDeveloper: Boolean(user?.isDeveloper),
     roleConfig: activeRoleConfig,
     permissions: activePermissions,
     hasPermission,
@@ -580,6 +861,7 @@ export function AuthProvider({ children }) {
     authError,
     signInWithGoogle,
     signOut,
+    switchActiveRole,
     signInModalOpen,
     openSignInModal,
     closeSignInModal,

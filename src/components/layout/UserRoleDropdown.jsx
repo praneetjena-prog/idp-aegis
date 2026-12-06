@@ -6,11 +6,14 @@ import {
   BarChart3, 
   Microscope, 
   Shield, 
+  Cpu,
   Building2,
   Lock,
-  Loader2
+  Loader2,
+  Check,
+  RefreshCw
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth, ROLES } from '../../context/AuthContext';
 import { GoogleIcon } from '../auth/GoogleSignInModal';
 
 export function UserRoleDropdown() {
@@ -22,10 +25,12 @@ export function UserRoleDropdown() {
     roleConfig, 
     openSignInModal,
     openRoleModal,
-    pendingRequest
+    pendingRequest,
+    switchActiveRole
   } = useAuth();
   
   const [open, setOpen] = useState(false);
+  const [switchingRole, setSwitchingRole] = useState(false);
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -64,6 +69,8 @@ export function UserRoleDropdown() {
     technician: Wrench,
     manager: BarChart3,
     auditor: Microscope,
+    admin: Shield,
+    developer: Cpu,
     feature_user: Shield
   };
 
@@ -141,36 +148,96 @@ export function UserRoleDropdown() {
             <div className="flex items-start gap-2">
               <Lock size={12} className="text-[#8A8175] mt-0.5 shrink-0" />
               <p className="font-mono text-[9px] text-[#6E6558] dark:text-[#A0988A] leading-relaxed">
-                {user.hasFacilityAccess ? (
+                {user.isAdmin ? (
+                  <span>Facility governance authorized for <strong>{user.facility_id || 'FACILITY-01'}</strong>.</span>
+                ) : user.isDeveloper ? (
+                  <span>Isolated server maintenance scope. Facility operational data is disabled.</span>
+                ) : user.hasFacilityAccess ? (
                   <span>Operational telemetry authorized for facility <strong>{user.facility_id}</strong>.</span>
                 ) : (
-                  <span>Feature-only explorer access. Contact facility administrator for SCADA telemetry authorization.</span>
+                  <span>Restricted preview access. An Admin must enable permissions before operational access can be requested.</span>
                 )}
               </p>
             </div>
           </div>
 
-          {/* Role Provisioning / Access Request Action */}
-          <div className="p-1.5 border-b border-[#E6E0D6] dark:border-[#2C3847]">
-            <button
-              type="button"
-              onClick={() => {
-                openRoleModal();
-                setOpen(false);
-              }}
-              className="w-full text-left px-3 py-2 rounded-lg flex items-center justify-between text-[11px] font-mono text-[#2C6E9B] hover:bg-[#2C6E9B]/10 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                <Shield size={13} />
-                <span>{pendingRequest ? 'Role Request Status...' : 'Request Role Access...'}</span>
+          {/* Active Multi-Role Switcher (strictly shows only user's own DB-granted roles) */}
+          {(() => {
+            const ownRoleIds = [];
+            if (['technician', 'manager', 'auditor', 'developer'].includes(user.primaryRole)) {
+              ownRoleIds.push(user.primaryRole);
+            }
+            for (const g of user.grantedRoles || []) {
+              if (g?.role && ['technician', 'manager', 'auditor', 'admin'].includes(g.role) && !ownRoleIds.includes(g.role)) {
+                ownRoleIds.push(g.role);
+              }
+            }
+            if (ownRoleIds.length <= 1) return null;
+            return (
+              <div className="p-2 border-b border-[#E6E0D6] dark:border-[#2C3847] space-y-1">
+                <div className="px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider font-bold text-[#8A8175] flex items-center gap-1.5">
+                  <RefreshCw size={10} />
+                  <span>Switch Workspace Scope</span>
+                </div>
+                {ownRoleIds.map((rId) => {
+                  const cfg = ROLES[rId];
+                  const isActive = user.role === rId;
+                  const grantInfo = (user.grantedRoles || []).find((g) => g.role === rId);
+                  return (
+                    <button
+                      key={rId}
+                      type="button"
+                      disabled={switchingRole || isActive}
+                      onClick={async () => {
+                        setSwitchingRole(true);
+                        try {
+                          await switchActiveRole(rId);
+                          setOpen(false);
+                        } finally {
+                          setSwitchingRole(false);
+                        }
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between text-[11px] font-mono transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#2C6E9B]/10 text-[#2C6E9B] font-bold'
+                          : 'text-[#1F2933] dark:text-[#FAF8F4] hover:bg-[#FAF8F4] dark:hover:bg-[#141B22]'
+                      }`}
+                    >
+                      <span className="truncate">{cfg?.shortName || rId}</span>
+                      <span className="flex items-center gap-1.5 text-[9px] text-[#8A8175]">
+                        {grantInfo?.expires_at ? 'Timed' : (rId === user.primaryRole ? 'Primary' : 'Granted')}
+                        {isActive && <Check size={11} className="text-[#2E7D5B]" />}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              {pendingRequest && (
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#B07B1C]/15 text-[#B07B1C] font-bold border border-[#B07B1C]/30">
-                  Pending
-                </span>
-              )}
-            </button>
-          </div>
+            );
+          })()}
+
+          {/* Cross-Role Request Action: strictly hidden unless Admin explicitly unlocked requestableRoles or pending exists */}
+          {user.primaryRole !== 'admin' && user.primaryRole !== 'developer' && ((user.requestableRoles?.length || 0) > 0 || Boolean(pendingRequest)) && (
+            <div className="p-1.5 border-b border-[#E6E0D6] dark:border-[#2C3847]">
+              <button
+                type="button"
+                onClick={() => {
+                  openRoleModal();
+                  setOpen(false);
+                }}
+                className="w-full text-left px-3 py-2 rounded-lg flex items-center justify-between text-[11px] font-mono text-[#2C6E9B] hover:bg-[#2C6E9B]/10 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2">
+                  <Shield size={13} />
+                  <span>{pendingRequest ? 'Role Request Status...' : 'Request Permitted Role...'}</span>
+                </div>
+                {pendingRequest && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#B07B1C]/15 text-[#B07B1C] font-bold border border-[#B07B1C]/30">
+                    Pending
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
 
           {/* Account Actions: Sign Out */}
           <div className="p-1.5">

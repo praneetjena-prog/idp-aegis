@@ -20,7 +20,11 @@ from security import (
     is_valid_admin_secret,
     sign_oauth_state,
     verify_oauth_state,
+    load_local_env,
+    build_supabase_headers,
 )
+
+load_local_env()
 from analytics import (
     analyze_vibration_waveform,
     classify_iso_20816_3,
@@ -716,12 +720,10 @@ def assign_role():
         if sb_url and sb_key:
             try:
                 req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?id=eq.{actual_id}"
-                headers = {
-                    "apikey": sb_key,
-                    "Authorization": f"Bearer {sb_key}",
+                headers = build_supabase_headers(sb_key, {
                     "Content-Type": "application/json",
                     "Prefer": "return=representation"
-                }
+                })
                 body = json.dumps({"role": role, "facility_id": facility_id, "updated_at": now}).encode("utf-8")
                 req = urllib.request.Request(req_url, data=body, headers=headers, method="PATCH")
                 with urllib.request.urlopen(req, timeout=5) as resp:
@@ -1139,12 +1141,10 @@ def mirror_telemetry_to_supabase(device_id, asset_id, metrics, recorded_at):
 
     def _push():
         try:
-            headers = {
-                "apikey": sb_key,
-                "Authorization": f"Bearer {sb_key}",
+            headers = build_supabase_headers(sb_key, {
                 "Content-Type": "application/json",
                 "Prefer": "return=minimal",
-            }
+            })
             req = urllib.request.Request(
                 f"{sb_url}/rest/v1/sensor_readings",
                 data=json.dumps(rows).encode("utf-8"),

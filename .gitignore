@@ -40,3 +40,4 @@ backend/aegis.db
 backend/logs/
 
 supabase/.temp/
+docs/esp32/secrets.h

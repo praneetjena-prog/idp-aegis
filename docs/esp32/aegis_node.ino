@@ -35,13 +35,19 @@
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
 
-#define WIFI_SSID   "YOUR_WIFI"
-#define WIFI_PASS   "YOUR_PASSWORD"
+// Credentials live in gitignored docs/esp32/secrets.h (copy from secrets.example.h)
+#if __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #define WIFI_SSID   "YOUR_WIFI"
+  #define WIFI_PASS   "YOUR_PASSWORD"
+  #define DEVICE_ID   "aegis-node-01"
+  #define INGEST_KEY  "PASTE_INGEST_KEY_HERE"
+#endif
+
 // Cloud Supabase URL: "https://btyehwpavsnpakpcluji.supabase.co/functions/v1/ingest-telemetry"
 // Local Flask URL:    "http://192.168.1.50:5000/api/public/ingest"
 #define ENDPOINT    "https://btyehwpavsnpakpcluji.supabase.co/functions/v1/ingest-telemetry"
-#define DEVICE_ID   "aegis-node-01"
-#define INGEST_KEY  "PASTE_INGEST_KEY_HERE"
 #define ASSET_TAG   "AHU-03"
 #define RATED_RPM   1750.0f
 

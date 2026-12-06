@@ -21,6 +21,10 @@ import argparse
 import json
 from datetime import datetime
 
+from security import load_local_env, build_supabase_headers
+
+load_local_env()
+
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BACKEND_DIR, "aegis.db")
 
@@ -83,12 +87,10 @@ def sync_supabase_profile(user_id, email, role, facility_id):
         now = datetime.now().isoformat()
         filter_param = f"id=eq.{user_id}" if "@" not in str(user_id) else f"email=eq.{email}"
         req_url = f"{sb_url.rstrip('/')}/rest/v1/profiles?{filter_param}"
-        headers = {
-            "apikey": sb_key,
-            "Authorization": f"Bearer {sb_key}",
+        headers = build_supabase_headers(sb_key, {
             "Content-Type": "application/json",
             "Prefer": "return=representation",
-        }
+        })
         body = json.dumps({"role": role, "facility_id": facility_id, "updated_at": now}).encode("utf-8")
         req = urllib.request.Request(req_url, data=body, headers=headers, method="PATCH")
         with urllib.request.urlopen(req, timeout=5) as resp:

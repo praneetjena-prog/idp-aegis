@@ -171,7 +171,49 @@ def verify_jwt_token(token: str, app_config=None) -> dict | None:
             return claims
 
     # If HS256 secret is unset/mismatched or asymmetric alg (RS256/ES256) used by Supabase Auth
+    if app_config and app_config.get("TESTING"):
+        return None
     return _verify_via_supabase_auth(token)
+
+
+def load_local_env(root_dir=None):
+    """
+    Zero-dependency .env / .env.local loader for local backend execution.
+    Uses os.environ.setdefault so explicit shell/test environment variables always win.
+    """
+    base = root_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for fname in (".env", ".env.local", os.path.join("backend", ".env")):
+        fpath = os.path.join(base, fname)
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip()
+                    if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                        val = val[1:-1]
+                    if key and key not in os.environ and val:
+                        os.environ[key] = val
+        except Exception:
+            pass
+
+
+def build_supabase_headers(api_key: str, extra=None) -> dict:
+    """
+    Builds Supabase REST headers safely for both legacy JWT keys (eyJ...)
+    and modern opaque sb_publishable_ / sb_secret_ keys.
+    """
+    headers = {"apikey": api_key}
+    if api_key and not api_key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {api_key}"
+    if extra:
+        headers.update(extra)
+    return headers
 
 
 def sign_oauth_state(payload: dict, app_config=None) -> str:

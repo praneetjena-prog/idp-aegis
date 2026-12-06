@@ -436,6 +436,34 @@ class TestBackendAuthAndSecurity(unittest.TestCase):
         )
         self.assertEqual(ack_del.status_code, 200)
 
+    def test_supabase_key_headers_and_dotenv_loader(self):
+        from security import build_supabase_headers, load_local_env
+
+        # Opaque sb_secret_ keys must omit Authorization Bearer header
+        opaque_hdrs = build_supabase_headers("sb_secret_abc123")
+        self.assertEqual(opaque_hdrs.get("apikey"), "sb_secret_abc123")
+        self.assertNotIn("Authorization", opaque_hdrs)
+
+        # Legacy eyJ JWT service_role keys retain Authorization Bearer header
+        legacy_hdrs = build_supabase_headers("eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        self.assertEqual(legacy_hdrs.get("apikey"), "eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        self.assertEqual(legacy_hdrs.get("Authorization"), "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
+
+        # load_local_env populates unset variables without overriding existing os.environ
+        tmp_env_dir = tempfile.mkdtemp(prefix="aegis_dotenv_")
+        try:
+            with open(os.path.join(tmp_env_dir, ".env"), "w", encoding="utf-8") as f:
+                f.write("TEST_DOTENV_NEW=from_file\nTEST_DOTENV_KEEP=should_not_override\n")
+            os.environ["TEST_DOTENV_KEEP"] = "explicit_env"
+            os.environ.pop("TEST_DOTENV_NEW", None)
+            load_local_env(tmp_env_dir)
+            self.assertEqual(os.environ.get("TEST_DOTENV_NEW"), "from_file")
+            self.assertEqual(os.environ.get("TEST_DOTENV_KEEP"), "explicit_env")
+        finally:
+            os.environ.pop("TEST_DOTENV_NEW", None)
+            os.environ.pop("TEST_DOTENV_KEEP", None)
+            shutil.rmtree(tmp_env_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

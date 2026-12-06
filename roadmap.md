@@ -15,3 +15,4 @@
 - [x] Scenario Simulator: real predictive model over readings/params
 - [x] ESP32 firmware sketch + wiring notes for the listed sensor kit
 - [ ] Optional: flash the sketch to the real board and confirm end-to-end readings
+- [ ] **Pre-Launch Security Lockdown:** Restrict owner account strictly back to isolated Developer scope before production launch by running `.\backend\venv\Scripts\python.exe backend\manage_roles.py --email praneetjena@gmail.com --role developer --allow-developer`

@@ -40,7 +40,7 @@ app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}})
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE = os.environ.get("AEGIS_DB_PATH") or os.path.join(BACKEND_DIR, "aegis.db")
+DATABASE = os.environ.get("AEGIS_DB_PATH") or os.environ.get("AEGIS_DATABASE_PATH") or os.path.join(BACKEND_DIR, "aegis.db")
 
 
 # ====================================================================
@@ -3507,9 +3507,10 @@ def microsoft_calendar_sync():
 # ====================================================================
 
 if __name__ == "__main__":
+    listen_port = int(os.environ.get("PORT", "5000"))
     print("\n" + "=" * 60)
     print("   AEGIS Telemetry Server (Flask + SQLite)")
-    print("   Listening on http://127.0.0.1:5000 (all interfaces 0.0.0.0)")
+    print(f"   Listening on http://0.0.0.0:{listen_port}")
     print("=" * 60 + "\n")
 
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    app.run(host="0.0.0.0", port=listen_port, debug=False)

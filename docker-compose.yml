@@ -33,7 +33,7 @@ services:
       args:
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
         VITE_SUPABASE_PUBLISHABLE_KEY: ${VITE_SUPABASE_PUBLISHABLE_KEY:-}
-        VITE_BACKEND_URL: ${VITE_BACKEND_URL:-}
+        VITE_BACKEND_URL: ${VITE_BACKEND_URL:-same-origin}
         VITE_DEFAULT_FEED_MODE: ${VITE_DEFAULT_FEED_MODE:-fault}
     container_name: aegis-frontend
     restart: unless-stopped

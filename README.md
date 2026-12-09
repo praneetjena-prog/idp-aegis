@@ -30,7 +30,7 @@
 | **Backend & ML** | Python 3, Flask, Flask-CORS, NumPy, scikit-learn (`IsolationForest`) |
 | **Database & Auth** | Supabase (PostgreSQL + Row-Level Security + Realtime + Edge Functions), Drizzle ORM schemas, SQLite (WAL mode) |
 | **Edge Firmware** | ESP32 DevKit V1 (Arduino C++), on-device Cooley-Tukey radix-2 FFT, `X-Ingest-Key` auth |
-| **Testing & Deploy** | Python `unittest`, Node `--test`, ESLint/Prettier, GitHub Pages (`gh-pages` + GitHub Actions) |
+| **Testing & Deploy** | Python `unittest`, Node `--test`, Multi-stage Docker + Nginx + GHCR CI, GitHub Pages (`gh-pages`) |
 
 ---
 
@@ -125,6 +125,22 @@ node --test tests/*.test.mjs
 npm run build
 ```
 
+### 6. Docker & On-Premise Facility Deployment
+Run both the Nginx frontend and Flask + SQLite backend (`aegis_data:/app/data`) via Compose, or deploy the portable all-in-one image from GHCR:
+```sh
+docker compose up -d --build
+```
+- **Web Console & API Proxy**: `http://<server-ip>:8080/` (`/api/` proxied to `backend:5000`)
+- **Direct Edge Ingest Port**: `http://<server-ip>:5000/api/health`
+- **All-in-One Container (GHCR)**:
+  ```sh
+  docker run -d -p 8080:8080 -v aegis_data:/app/data --env-file .env ghcr.io/praneetjena-prog/idp-aegis:latest
+  ```
+- **CLI Role Management inside Container**:
+  ```sh
+  docker compose exec backend python manage_roles.py --pending
+  ```
+
 ---
 
 ## Project Structure
@@ -160,8 +176,13 @@ idp-aegis/
 │   ├── context/AuthContext.jsx       # Fail-closed session, grant & workspace role resolver
 │   ├── integrations/supabase/        # Supabase typed client
 │   └── lib/                          # Live feed, shared CMMS hooks, diagnostics, API client
-└── tests/
-    └── *.test.mjs                    # Node verification suites for auth, DSP, CMMS & IA
+├── tests/
+│   └── *.test.mjs                    # Node verification suites for auth, DSP, CMMS & IA
+├── docker/
+│   ├── docker-entrypoint.sh          # All-in-one Flask + Nginx supervisor entrypoint
+│   └── nginx.conf.template           # Nginx SPA fallback + /api reverse proxy template
+├── Dockerfile                        # Multi-stage targets: backend, frontend, all-in-one
+└── docker-compose.yml                # Facility Compose stack + persistent /app/data volume
 ```
 
 ---

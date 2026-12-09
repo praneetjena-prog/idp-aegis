@@ -43,12 +43,34 @@ test("Frontend eliminates hardcoded 127.0.0.1:5000 fetches and dev role elevatio
   assert.doesNotMatch(authCtx, /\/api\/roles\/status(?=['"`?])/);
 });
 
-test("api.js prevents loopback backend calls on hosted origins", () => {
+test("api.js prevents loopback backend calls on hosted origins and supports same-origin proxy", () => {
   const apiSrc = read("src/lib/api.js");
   assert.match(apiSrc, /export function resolveBackendBaseUrl/);
   assert.match(apiSrc, /export async function apiFetch/);
+  assert.match(apiSrc, /if \(configured === "same-origin" \|\| configured === "\/api"\) return "";/);
   assert.match(apiSrc, /if \(!isLocalHost\) return null;/);
   assert.match(apiSrc, /headers\.Authorization = `Bearer \$\{token\}`/);
+});
+
+test("Docker container configs harden facility infrastructure deployment", () => {
+  const dockerfile = read("Dockerfile");
+  assert.match(dockerfile, /FROM python:3\.12-slim AS backend/);
+  assert.match(dockerfile, /FROM python:3\.12-slim AS all-in-one/);
+  assert.match(dockerfile, /ARG VITE_BACKEND_URL="same-origin"/);
+  assert.match(dockerfile, /HEALTHCHECK/);
+
+  const compose = read("docker-compose.yml");
+  assert.match(compose, /AEGIS_DB_PATH:\s*\/app\/data\/aegis\.db/);
+  assert.match(compose, /VITE_BACKEND_URL:\s*\$\{VITE_BACKEND_URL:-same-origin\}/);
+  assert.match(compose, /aegis_data:\/app\/data/);
+
+  const nginx = read("docker/nginx.conf.template");
+  assert.match(nginx, /proxy_pass \$\{AEGIS_BACKEND_URL\};/);
+  assert.match(nginx, /try_files \$uri \$uri\/ \/index\.html;/);
+
+  const dockerignore = read(".dockerignore");
+  assert.match(dockerignore, /^\.env$/m);
+  assert.match(dockerignore, /backend\/\*\.db/);
 });
 
 test("Shared CMMS migration, hooks, App.jsx, WorkOrderHistory, and schedulers are wired across devices", () => {

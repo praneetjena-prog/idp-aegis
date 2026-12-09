@@ -47,6 +47,7 @@ jobs:
           build-args: |
             VITE_SUPABASE_URL=${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
             VITE_SUPABASE_PUBLISHABLE_KEY=${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+            VITE_BACKEND_URL=${{ vars.VITE_BACKEND_URL || 'same-origin' }}
             VITE_DEFAULT_FEED_MODE=${{ vars.VITE_DEFAULT_FEED_MODE || 'fault' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -87,5 +88,6 @@ jobs:
           build-args: |
             VITE_SUPABASE_URL=${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
             VITE_SUPABASE_PUBLISHABLE_KEY=${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+            VITE_BACKEND_URL=${{ vars.VITE_BACKEND_URL || 'same-origin' }}
             VITE_DEFAULT_FEED_MODE=${{ vars.VITE_DEFAULT_FEED_MODE || 'fault' }}
           cache-from: type=gha

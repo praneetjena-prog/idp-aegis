@@ -12,6 +12,7 @@ export function resolveBackendBaseUrl() {
     typeof import.meta !== "undefined" && import.meta.env?.VITE_BACKEND_URL
       ? String(import.meta.env.VITE_BACKEND_URL).trim().replace(/\/+$/, "")
       : "";
+  if (configured === "same-origin" || configured === "/api") return "";
   if (configured) return configured;
 
   if (typeof window === "undefined") return null;

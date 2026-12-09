@@ -26,7 +26,7 @@ from security import load_local_env, build_supabase_headers
 load_local_env()
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE = os.path.join(BACKEND_DIR, "aegis.db")
+DATABASE = os.environ.get("AEGIS_DB_PATH") or os.path.join(BACKEND_DIR, "aegis.db")
 
 ROLES = {
     "1": ("technician", "Field Technician", "Checklists, LOTO sign-off, work order execution"),
@@ -39,6 +39,9 @@ GOVERNED_ROLES = {"technician", "manager", "auditor", "feature_user"}
 
 
 def get_db():
+    db_dir = os.path.dirname(os.path.abspath(DATABASE))
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DATABASE)
     conn.row_factory = sqlite3.Row
     return conn

@@ -40,7 +40,7 @@ app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}})
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE = os.path.join(BACKEND_DIR, "aegis.db")
+DATABASE = os.environ.get("AEGIS_DB_PATH") or os.path.join(BACKEND_DIR, "aegis.db")
 
 
 # ====================================================================
@@ -48,6 +48,9 @@ DATABASE = os.path.join(BACKEND_DIR, "aegis.db")
 # ====================================================================
 
 def get_db():
+    db_dir = os.path.dirname(os.path.abspath(DATABASE))
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DATABASE, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
@@ -1795,7 +1798,7 @@ def get_developer_status():
         return auth_err
 
     db_size = os.path.getsize(DATABASE) if os.path.exists(DATABASE) else 0
-    log_dir = app.config.get("LOG_DIR") or os.path.join(BACKEND_DIR, "logs")
+    log_dir = get_log_dir()
     log_files = [f for f in os.listdir(log_dir)] if os.path.isdir(log_dir) else []
 
     journal_mode = "unknown"
@@ -1906,7 +1909,7 @@ def rotate_device_key():
 
 
 def get_log_dir():
-    log_dir = app.config.get("LOG_DIR") or os.path.join(BACKEND_DIR, "logs")
+    log_dir = app.config.get("LOG_DIR") or os.environ.get("AEGIS_LOG_DIR") or os.path.join(BACKEND_DIR, "logs")
     os.makedirs(log_dir, exist_ok=True)
     return log_dir
 

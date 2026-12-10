@@ -213,7 +213,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => handleLaunchConsole('console')}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#2C6E9B] text-white font-display text-[12px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C] hover:bg-[#255C83] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#2C6E9B] text-white font-display text-[12px] font-bold shadow-xs hover:bg-[#255C83] transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <span>Enter Console</span>
                   <ArrowRight size={13} />
@@ -253,7 +253,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={() => handleLaunchConsole('console')}
-                className="px-6 py-3 rounded-xl bg-[#2C6E9B] text-white font-display text-[14px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] hover:bg-[#255C83] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer"
+                className="px-6 py-3 rounded-xl bg-[#2C6E9B] text-white font-display text-[14px] font-bold shadow-xs hover:bg-[#255C83] transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <span>Launch Facility Console</span>
                 <ArrowRight size={16} />
@@ -262,7 +262,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={(e) => scrollToSection(e, 'features')}
-                className="px-5 py-3 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-display text-[14px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] hover:bg-[#FAF8F4] dark:hover:bg-[#202B37] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer"
+                className="px-5 py-3 rounded-xl border border-[#C8BEAE] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-display text-[14px] font-bold shadow-xs hover:bg-[#FAF8F4] dark:hover:bg-[#202B37] transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <span>Explore Features</span>
               </button>
@@ -385,7 +385,7 @@ export function HomePage({
             return (
               <div
                 key={feat.id}
-                className={`bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#E6E0D6] dark:border-[#2C3847] rounded-2xl p-6 flex flex-col justify-between transition-all duration-200 shadow-sm hover:shadow-[4px_4px_0_#1F2933] dark:hover:shadow-[4px_4px_0_#0F151C] ${feat.borderClass}`}
+                className={`bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#E6E0D6] dark:border-[#2C3847] rounded-2xl p-6 flex flex-col justify-between transition-all duration-200 shadow-xs hover:shadow-md hover:border-[#2C6E9B] ${feat.borderClass}`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-4">
@@ -554,7 +554,7 @@ export function HomePage({
                   handleLaunchConsole('console');
                 }
               }}
-              className="py-2.5 px-5 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#2C6E9B] text-white font-display text-[13px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] hover:bg-[#245b80] transition-all inline-flex items-center gap-2 cursor-pointer"
+              className="py-2.5 px-5 rounded-xl border border-[#2C6E9B] bg-[#2C6E9B] text-white font-display text-[13px] font-bold shadow-xs hover:bg-[#245b80] transition-colors inline-flex items-center gap-2 cursor-pointer"
             >
               <span>{isAuthenticated ? 'Enter Assigned Workspace' : 'Sign in with Google'}</span>
               <ArrowRight size={14} />
@@ -656,7 +656,7 @@ export function HomePage({
             <button
               type="button"
               onClick={() => handleLaunchConsole('console')}
-              className="px-6 py-3 rounded-xl bg-white text-[#1F2933] font-display text-[14px] font-bold shadow-[3px_3px_0_#141B22] hover:bg-[#FAF8F4] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer"
+              className="px-6 py-3 rounded-xl bg-white text-[#1F2933] font-display text-[14px] font-bold shadow-xs hover:bg-[#FAF8F4] transition-colors flex items-center gap-2 cursor-pointer"
             >
               <span>Launch Facility Console</span>
               <ArrowRight size={16} />

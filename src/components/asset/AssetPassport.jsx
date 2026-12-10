@@ -601,7 +601,7 @@ export const AssetPassport = ({
         
         {/* SECTION 5: Digital SOP Checklist (7 Cols) */}
         <div className="lg:col-span-7 space-y-4">
-          <Card className="border-2 border-[#1F2933] dark:border-[#2C3847]">
+          <Card>
             <CardHeader>
               <div>
                 <CardTitle>Digital SOP Inspection Checklist</CardTitle>

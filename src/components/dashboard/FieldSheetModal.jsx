@@ -69,13 +69,13 @@ export const FieldSheetModal = ({
       {/* Printable Sheet Container */}
       <div 
         id="printable-field-sheet"
-        className="relative z-10 w-full max-w-[800px] max-h-[92vh] bg-[#FFFFFF] dark:bg-[#141B22] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#1F2933] dark:text-[#FAF8F4]"
+        className="relative z-10 w-full max-w-[800px] max-h-[92vh] bg-[#FFFFFF] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#1F2933] dark:text-[#FAF8F4]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Screen-only Modal Header */}
-        <div className="print:hidden px-5 py-3.5 bg-[#FAF8F4] dark:bg-[#1A222B] border-b-2 border-[#1F2933] dark:border-[#2C3847] flex items-center justify-between">
+        <div className="print:hidden px-5 py-3.5 bg-[#FAF8F4] dark:bg-[#1A222B] border-b border-[#E6E0D6] dark:border-[#2C3847] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center shadow-[2px_2px_0_#1F2933]">
+            <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center shadow-xs">
               <Printer size={16} />
             </div>
             <div>

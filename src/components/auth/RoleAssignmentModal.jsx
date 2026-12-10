@@ -109,7 +109,7 @@ export function RoleAssignmentModal({ open, onClose }) {
   return (
     <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-[#141B22]/70 backdrop-blur-sm animate-in fade-in duration-200">
       <div 
-        className="w-full max-w-[560px] bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-2xl shadow-[6px_6px_0_#1F2933] dark:shadow-[6px_6px_0_#0F151C] overflow-hidden flex flex-col max-h-[90vh]"
+        className="w-full max-w-[560px] bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="role-modal-title"
@@ -117,7 +117,7 @@ export function RoleAssignmentModal({ open, onClose }) {
         {/* Top Header */}
         <div className="px-6 py-4 bg-[#FAF8F4] dark:bg-[#141B22] border-b border-[#E6E0D6] dark:border-[#2C3847] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold font-mono text-[13px] shadow-[2px_2px_0_#1F2933] dark:shadow-none">
+            <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold font-mono text-[13px] shadow-xs">
               <Shield size={16} />
             </div>
             <div>
@@ -218,9 +218,9 @@ export function RoleAssignmentModal({ open, onClose }) {
                     <div
                       key={opt.id}
                       onClick={() => setSelectedRole(opt.id)}
-                      className={`p-3 rounded-xl border-2 cursor-pointer transition-all flex items-start gap-3 ${
+                      className={`p-3 rounded-xl border cursor-pointer transition-colors flex items-start gap-3 ${
                         isSelected 
-                          ? `${opt.borderClass} ${opt.bgSelected} shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C]` 
+                          ? `${opt.borderClass} ${opt.bgSelected} ring-1 ring-current/20` 
                           : 'border-[#E6E0D6] dark:border-[#2C3847] hover:border-[#8A8175] bg-[#FFFFFF] dark:bg-[#1A222B]'
                       }`}
                     >
@@ -316,7 +316,7 @@ export function RoleAssignmentModal({ open, onClose }) {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex-1 py-2.5 px-4 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#2C6E9B] hover:bg-[#245b80] text-white font-display text-[13px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="flex-1 py-2.5 px-4 rounded-xl border border-[#2C6E9B] bg-[#2C6E9B] hover:bg-[#245b80] text-white font-display text-[13px] font-bold shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {loading ? (
                   <>

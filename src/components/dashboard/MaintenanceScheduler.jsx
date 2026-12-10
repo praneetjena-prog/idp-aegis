@@ -292,7 +292,7 @@ export const MaintenanceScheduler = ({
     <div className="space-y-4 animate-in fade-in duration-300">
       
       {/* 1. Header & Operational KPI Ribbon */}
-      <Card className="border-2 border-[#1F2933] dark:border-[#2C3847] p-4 bg-white dark:bg-[#1A222B]">
+      <Card className="p-4 bg-white dark:bg-[#1A222B]">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -634,12 +634,12 @@ export const MaintenanceScheduler = ({
               return (
                 <div
                   key={t.id}
-                  className={`p-4 rounded-xl border-2 transition-all flex flex-col justify-between bg-white dark:bg-[#1A222B] ${
+                  className={`p-4 rounded-xl border transition-colors flex flex-col justify-between bg-white dark:bg-[#1A222B] shadow-xs ${
                     isDone
                       ? 'border-[#2E7D5B]/40 opacity-80'
                       : isCrit
-                      ? 'border-[#C05043] shadow-[3px_3px_0_#C05043]'
-                      : 'border-[#1F2933] dark:border-[#2C3847] shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C]'
+                      ? 'border-[#C05043]/60'
+                      : 'border-[#D2C9BA] dark:border-[#2C3847]'
                   }`}
                 >
                   <div className="space-y-2">
@@ -775,7 +775,7 @@ export const MaintenanceScheduler = ({
       {/* 5. Add Custom Scheduled PM Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl shadow-2xl w-full max-w-lg overflow-hidden animate-in zoom-in-95">
+          <div className="bg-white dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl shadow-2xl w-full max-w-lg overflow-hidden animate-in zoom-in-95">
             <div className="p-4 border-b border-[#E6E0D6] dark:border-[#2C3847] flex items-center justify-between bg-[#FAF8F4] dark:bg-[#141B22]">
               <div className="flex items-center gap-2">
                 <CalendarIcon size={16} className="text-[#2C6E9B]" />
@@ -920,7 +920,7 @@ export const MaintenanceScheduler = ({
       {/* 6. Reschedule Task Dialog */}
       {rescheduleTask && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95">
+          <div className="bg-white dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95">
             <div className="p-4 border-b border-[#E6E0D6] dark:border-[#2C3847] flex items-center justify-between bg-[#FAF8F4] dark:bg-[#141B22]">
               <div className="flex items-center gap-2">
                 <Clock size={16} className="text-[#2C6E9B]" />

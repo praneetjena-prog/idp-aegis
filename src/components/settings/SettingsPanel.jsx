@@ -271,12 +271,12 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
 
       {/* Pop-up Dialog Card */}
       <div 
-        className="relative z-10 w-full max-w-[760px] max-h-[90vh] bg-[#FAF8F4] dark:bg-[#141B22] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
+        className="relative z-10 w-full max-w-[760px] max-h-[90vh] bg-[#FAF8F4] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         
         {/* 1. Header */}
-        <div className="px-5 py-4 bg-[#FFFFFF] dark:bg-[#1A222B] border-b-2 border-[#1F2933] dark:border-[#2C3847] flex items-center justify-between shrink-0">
+        <div className="px-5 py-4 bg-[#FFFFFF] dark:bg-[#1A222B] border-b border-[#E6E0D6] dark:border-[#2C3847] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold shadow-xs">
               <Sliders size={16} />
@@ -695,7 +695,7 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
           {tab === 'calibration' && (
             <div className="space-y-4">
               {/* Per-Asset Healthy ML Fingerprint Calibration */}
-              <div className="bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#2C6E9B]/50 dark:border-[#2C3847] rounded-xl p-4 shadow-xs">
+              <div className="bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#2C6E9B]/40 dark:border-[#334155] rounded-xl p-4 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="font-mono text-[11px] font-bold uppercase text-[#1F2933] dark:text-[#FAF8F4] flex items-center gap-1.5">
@@ -732,7 +732,7 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
               </div>
 
               {/* Tare Accelerometer */}
-              <div className="bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl p-4 shadow-xs">
+              <div className="bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] rounded-xl p-4 shadow-xs">
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="font-mono text-[11px] font-bold uppercase text-[#1F2933] dark:text-[#FAF8F4] flex items-center gap-1.5">

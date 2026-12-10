@@ -83,7 +83,7 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
         
         {/* Banner: Feature-Only Explanatory Callout */}
-        <div className="p-5 rounded-2xl bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] shadow-[4px_4px_0_#1F2933] dark:shadow-[4px_4px_0_#0F151C] space-y-3">
+        <div className="p-5 rounded-2xl bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] shadow-xs space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#B07B1C]/15 text-[#B07B1C] flex items-center justify-center shrink-0">
@@ -119,7 +119,7 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
                 <button
                   type="button"
                   onClick={openRoleModal}
-                  className={`px-3 py-1.5 rounded-lg font-mono text-[11px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none flex items-center gap-1.5 cursor-pointer transition-all ${
+                  className={`px-3 py-1.5 rounded-lg font-mono text-[11px] font-bold shadow-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
                     pendingRequest 
                       ? 'bg-[#B07B1C]/15 border border-[#B07B1C]/40 text-[#B07B1C] hover:bg-[#B07B1C]/25' 
                       : 'bg-[#2C6E9B] hover:bg-[#245b80] text-white'
@@ -356,7 +356,7 @@ export function FeatureOnlyPage({ darkMode, toggleTheme }) {
               <button
                 type="button"
                 onClick={openRoleModal}
-                className={`py-2.5 px-4 rounded-xl text-white font-display text-[13px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-none flex items-center justify-center gap-2 cursor-pointer transition-all shrink-0 ${
+                className={`py-2.5 px-4 rounded-xl text-white font-display text-[13px] font-bold shadow-xs flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0 ${
                   pendingRequest
                     ? 'bg-[#B07B1C] hover:bg-[#8F6314]'
                     : 'bg-[#2C6E9B] hover:bg-[#245b80]'

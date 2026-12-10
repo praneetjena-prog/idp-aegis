@@ -101,9 +101,9 @@ export const WorkOrderHistory = React.memo(({
       </CardHeader>
       <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
         {history.map((wo) => (
-          <div key={wo.id} className="p-2.5 bg-[#F1EDE6] dark:bg-[#141B22] border border-[#E6E0D6] dark:border-[#2C3847] rounded-lg hover:border-[#D2C9BA] transition-colors">
+          <div key={wo.id} className="p-2.5 bg-[#FAF8F4] dark:bg-[#141B22] border border-[#CFC5B4] dark:border-[#334155] rounded-lg hover:border-[#2C6E9B] dark:hover:border-[#63B3ED] transition-colors">
             <div className="flex items-center gap-3">
-              <div className={`w-7 h-7 rounded-md flex items-center justify-center border shrink-0 ${wo.status === 'completed' ? 'bg-[#2E7D5B]/10 border-[#2E7D5B]/20 text-[#2E7D5B]' : wo.status === 'in_progress' ? 'bg-[#B07B1C]/10 border-[#B07B1C]/20 text-[#B07B1C]' : 'bg-[#2C6E9B]/10 border-[#2C6E9B]/20 text-[#2C6E9B]'}`}>
+              <div className={`w-7 h-7 rounded-md flex items-center justify-center border shrink-0 ${wo.status === 'completed' ? 'bg-[#2E7D5B]/10 border-[#2E7D5B]/30 text-[#2E7D5B] dark:text-[#4ADE80]' : wo.status === 'in_progress' ? 'bg-[#B07B1C]/10 border-[#B07B1C]/30 text-[#B07B1C] dark:text-[#FBBF24]' : 'bg-[#2C6E9B]/10 border-[#2C6E9B]/30 text-[#2C6E9B] dark:text-[#63B3ED]'}`}>
                 {wo.status === 'completed' ? <Check size={12} /> : wo.status === 'in_progress' ? <Clock size={12} /> : <Wrench size={12} />}
               </div>
               <div className="flex-1 min-w-0">

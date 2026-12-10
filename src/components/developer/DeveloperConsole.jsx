@@ -90,7 +90,7 @@ export function DeveloperConsole({ darkMode, toggleTheme }) {
       <header className="sticky top-0 z-40 bg-[#FAF8F4]/95 dark:bg-[#0F151C]/95 backdrop-blur-md border-b border-[#E6E0D6] dark:border-[#2C3847]">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-slate-700 text-white flex items-center justify-center font-mono font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C]">
+            <div className="w-9 h-9 rounded-xl bg-slate-700 text-white flex items-center justify-center font-mono font-bold shadow-xs">
               <Cpu size={18} />
             </div>
             <div>
@@ -129,7 +129,7 @@ export function DeveloperConsole({ darkMode, toggleTheme }) {
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {/* Strict Operational Isolation Notice */}
-        <div className="p-5 rounded-2xl bg-white dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] flex items-start gap-3">
+        <div className="p-5 rounded-2xl bg-white dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] shadow-xs flex items-start gap-3">
           <ShieldAlert size={20} className="text-slate-600 dark:text-slate-300 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div className="font-display text-[14px] font-bold">

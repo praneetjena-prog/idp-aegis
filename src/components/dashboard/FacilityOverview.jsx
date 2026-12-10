@@ -78,9 +78,9 @@ export const FacilityOverview = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="flex items-start gap-4 min-w-0">
             {/* Health Score Pill */}
-            <div className="relative shrink-0 flex items-center justify-center w-20 h-20 bg-[#FAF8F4] dark:bg-[#141B22] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl shadow-xs">
+            <div className="relative shrink-0 flex items-center justify-center w-20 h-20 bg-[#FAF8F4] dark:bg-[#141B22] border border-[#C8BEAE] dark:border-[#334155] rounded-xl shadow-xs">
               <div className="text-center">
-                <div className={`font-mono text-[24px] sm:text-[26px] font-bold leading-none ${isFault ? 'text-[#C05043]' : 'text-[#2E7D5B]'}`}>
+                <div className={`font-mono text-[24px] sm:text-[26px] font-bold leading-none ${isFault ? 'text-[#C05043] dark:text-[#F87171]' : 'text-[#2E7D5B] dark:text-[#4ADE80]'}`}>
                   {healthScore}%
                 </div>
                 <div className="font-mono text-[8px] sm:text-[9px] uppercase tracking-wider text-[#8A8175] mt-1 font-semibold">
@@ -153,9 +153,9 @@ export const FacilityOverview = ({
 
       {/* 1B. 15-Second Shift Briefing + Hardware Doctor + Wait vs. Act Cost Card */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-8 bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl p-4 shadow-xs">
+        <div className="lg:col-span-8 bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] rounded-xl p-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C6E9B] flex items-center gap-1.5">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C6E9B] dark:text-[#63B3ED] flex items-center gap-1.5">
               <Radio size={13} /> 15-Second Shift Briefing &bull; Plain-English AI Summary
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -205,21 +205,21 @@ export const FacilityOverview = ({
           )}
         </div>
 
-        <div className="lg:col-span-4 bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl p-4 shadow-xs flex flex-col justify-between">
+        <div className="lg:col-span-4 bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] rounded-xl p-4 shadow-xs flex flex-col justify-between">
           <div>
             <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8A8175] mb-2">
               Wait vs. Act Cost Analysis
             </div>
             <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-              <div className="p-2 rounded-lg bg-[#2E7D5B]/10 border border-[#2E7D5B]/25">
-                <div className="text-[9px] uppercase text-[#2E7D5B] font-bold">Act Today</div>
+              <div className="p-2 rounded-lg bg-[#2E7D5B]/10 border border-[#2E7D5B]/35 dark:border-[#4ADE80]/30">
+                <div className="text-[9px] uppercase text-[#2E7D5B] dark:text-[#4ADE80] font-bold">Act Today</div>
                 <div className="text-[16px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
                   ~${diagnostics?.costAnalysis?.actTodayCostUsd ?? (isFault ? 18 : 0)}
                 </div>
                 <div className="text-[9px] text-[#6E6558] dark:text-[#A0988A]">0h downtime</div>
               </div>
-              <div className={`p-2 rounded-lg border ${isFault ? 'bg-[#C05043]/10 border-[#C05043]/30' : 'bg-[#FAF8F4] dark:bg-[#141B22] border-[#E6E0D6] dark:border-[#2C3847]'}`}>
-                <div className={`text-[9px] uppercase font-bold ${isFault ? 'text-[#C05043]' : 'text-[#8A8175]'}`}>Wait 7 Days</div>
+              <div className={`p-2 rounded-lg border ${isFault ? 'bg-[#C05043]/10 border-[#C05043]/40 dark:border-[#F87171]/35' : 'bg-[#FAF8F4] dark:bg-[#141B22] border-[#CFC5B4] dark:border-[#334155]'}`}>
+                <div className={`text-[9px] uppercase font-bold ${isFault ? 'text-[#C05043] dark:text-[#F87171]' : 'text-[#8A8175]'}`}>Wait 7 Days</div>
                 <div className="text-[16px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
                   ~${diagnostics?.costAnalysis?.wait7dRiskCostUsd ?? (isFault ? 640 : 0)}
                 </div>

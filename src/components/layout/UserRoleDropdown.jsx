@@ -57,7 +57,7 @@ export function UserRoleDropdown() {
       <button
         type="button"
         onClick={() => openSignInModal('console')}
-        className="flex items-center gap-2 px-3 py-1.5 rounded-lg border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-mono text-[11px] font-bold shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C] hover:border-[#2C6E9B] transition-all cursor-pointer"
+        className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#C8BEAE] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] font-mono text-[11px] font-bold shadow-xs hover:border-[#2C6E9B] dark:hover:border-[#63B3ED] transition-colors cursor-pointer"
       >
         <GoogleIcon size={14} />
         <span>Sign In with Google</span>
@@ -82,7 +82,7 @@ export function UserRoleDropdown() {
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] shadow-[2px_2px_0_#1F2933] dark:shadow-[2px_2px_0_#0F151C] hover:border-[#2C6E9B] active:translate-x-[1px] active:translate-y-[1px] transition-all cursor-pointer"
+        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-[#C8BEAE] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#1A222B] text-[#1F2933] dark:text-[#FAF8F4] shadow-xs hover:border-[#2C6E9B] dark:hover:border-[#63B3ED] transition-colors cursor-pointer"
         title="Account & Facility Information"
       >
         <img
@@ -99,7 +99,7 @@ export function UserRoleDropdown() {
 
       {/* Dropdown Menu */}
       {open && (
-        <div className="absolute right-0 mt-2 w-72 rounded-xl bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] shadow-[4px_4px_0_#1F2933] dark:shadow-[4px_4px_0_#0F151C] z-[100] py-2 animate-in fade-in zoom-in-95 duration-100 font-sans">
+        <div className="absolute right-0 mt-2 w-72 rounded-xl bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] shadow-lg z-[100] py-2 animate-in fade-in zoom-in-95 duration-100 font-sans">
           
           {/* User Profile Header */}
           <div className="px-4 py-2.5 border-b border-[#E6E0D6] dark:border-[#2C3847]">

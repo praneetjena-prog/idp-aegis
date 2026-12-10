@@ -27,7 +27,7 @@ export const Gauge = ({ value = 87, max = 100, label = "HEALTH", delta = "+2.1%"
             cx="80" cy="80" r={radius}
             fill="none"
             className="stroke-[#E6E0D6] dark:stroke-[#2C3847]"
-            strokeWidth="10"
+            strokeWidth="12"
             strokeLinecap="round"
             strokeDasharray={`${circumference * 0.75} ${circumference * 0.25}`}
             transform={`rotate(${rotation} 80 80)`}
@@ -37,7 +37,7 @@ export const Gauge = ({ value = 87, max = 100, label = "HEALTH", delta = "+2.1%"
             cx="80" cy="80" r={radius}
             fill="none"
             stroke={strokeColor}
-            strokeWidth="10"
+            strokeWidth="12"
             strokeLinecap="round"
             strokeDasharray={`${circumference * 0.75} ${circumference * 0.25}`}
             strokeDashoffset={offset}
@@ -64,10 +64,10 @@ export const Gauge = ({ value = 87, max = 100, label = "HEALTH", delta = "+2.1%"
 
       {/* Trend Pill: Placed safely below the circular arc to guarantee zero clipping at any zoom */}
       {cleanDelta && (
-        <div className={`mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold border ${
+        <div className={`mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono text-[10px] font-semibold border ${
           isNegative
-            ? 'bg-[#C05043]/10 border-[#C05043]/25 text-[#C05043]'
-            : 'bg-[#2E7D5B]/10 border-[#2E7D5B]/25 text-[#2E7D5B]'
+            ? 'bg-[#C05043]/10 border-[#C05043]/40 text-[#C05043] dark:text-[#F87171]'
+            : 'bg-[#2E7D5B]/10 border-[#2E7D5B]/40 text-[#2E7D5B] dark:text-[#4ADE80]'
         }`}>
           <span>{cleanDelta}</span>
         </div>

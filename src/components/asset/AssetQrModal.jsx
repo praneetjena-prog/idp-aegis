@@ -243,7 +243,7 @@ export const AssetQrModal = ({
 
       {/* Modal Container */}
       <div 
-        className="relative z-10 w-full max-w-[580px] bg-[#FFFFFF] dark:bg-[#141B22] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#1F2933] dark:text-[#FAF8F4]"
+        className="relative z-10 w-full max-w-[580px] bg-[#FFFFFF] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#1F2933] dark:text-[#FAF8F4]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 1. Modal Header */}
@@ -301,7 +301,7 @@ export const AssetQrModal = ({
           {/* Printable Sticker Tag */}
           <div 
             id="printable-asset-tag"
-            className="border-2 border-[#1F2933] rounded-xl p-4 sm:p-5 bg-white text-[#1F2933] shadow-[3px_3px_0_#1F2933] max-w-[420px] mx-auto"
+            className="border border-[#C8BEAE] rounded-xl p-4 sm:p-5 bg-white text-[#1F2933] shadow-xs max-w-[420px] mx-auto"
           >
             {/* Tag Header */}
             <div className="flex items-center justify-between border-b-2 border-[#1F2933] pb-2 mb-3">

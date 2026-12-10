@@ -63,7 +63,7 @@ export const TopHeader = React.memo(({
               <span className="font-display text-[15px] sm:text-[16px] font-bold tracking-tight text-[#1F2933] dark:text-[#FAF8F4] uppercase">
                 AEGIS
               </span>
-              <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[#2C6E9B]/10 text-[#2C6E9B] dark:text-[#58A6FF] font-bold uppercase border border-[#2C6E9B]/20">
+              <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[#2C6E9B]/10 text-[#2C6E9B] dark:text-[#63B3ED] font-bold uppercase border border-[#2C6E9B]/35 dark:border-[#63B3ED]/30">
                 Intel
               </span>
             </div>
@@ -73,7 +73,7 @@ export const TopHeader = React.memo(({
           <div className="hidden sm:flex items-center gap-1.5 pl-2 border-l border-[#E6E0D6] dark:border-[#2C3847] text-[11px] font-mono text-[#554D42] dark:text-[#C5BCAD] shrink-0">
             <MapPin size={12} className="text-[#8A8175] shrink-0" />
             <span className="font-semibold hidden lg:inline">Central Campus</span>
-            <span className="px-1.5 py-0.2 rounded bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] text-[#6E6558] dark:text-[#A0988A] text-[10px]">
+            <span className="px-1.5 py-0.2 rounded bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] text-[#6E6558] dark:text-[#A0988A] text-[10px]">
               Unit 01
             </span>
           </div>
@@ -82,7 +82,7 @@ export const TopHeader = React.memo(({
         {/* Center: Live / Simulated Telemetry Freshness & Operational Health Status */}
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
           {/* Data Source Status & Freshness */}
-          <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#E6E0D6] dark:border-[#2C3847] text-[11px] font-mono shrink-0">
+          <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] text-[11px] font-mono shrink-0">
             <div className={`w-2 h-2 rounded-full shrink-0 ${
               isLive 
                 ? 'bg-[#2E7D5B] animate-pulse' 
@@ -98,8 +98,8 @@ export const TopHeader = React.memo(({
           {/* Condition Health Indicator Pill */}
           <div className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg border font-mono text-[10px] sm:text-[11px] font-semibold transition-colors shrink-0 ${
             isFault
-              ? 'bg-[#C05043]/10 border-[#C05043]/30 text-[#C05043]'
-              : 'bg-[#2E7D5B]/10 border-[#2E7D5B]/30 text-[#2E7D5B]'
+              ? 'bg-[#C05043]/10 border-[#C05043]/40 text-[#C05043] dark:text-[#F87171]'
+              : 'bg-[#2E7D5B]/10 border-[#2E7D5B]/40 text-[#2E7D5B] dark:text-[#4ADE80]'
           }`}>
             {isFault ? <AlertTriangle size={13} className="shrink-0" /> : <CheckCircle2 size={13} className="shrink-0" />}
             <span>{isFault ? 'Health 74%' : 'Health 91%'}</span>
@@ -108,7 +108,7 @@ export const TopHeader = React.memo(({
           </div>
 
           {/* Interactive Simulation Scenario Switcher */}
-          <div className="flex items-center gap-1 p-0.5 bg-[#F1EDE6] dark:bg-[#1A222B] border border-[#E6E0D6] dark:border-[#2C3847] rounded-md font-mono text-[10px] shrink-0">
+          <div className="flex items-center gap-1 p-0.5 bg-[#F1EDE6] dark:bg-[#1A222B] border border-[#C8BEAE] dark:border-[#334155] rounded-lg font-mono text-[10px] shrink-0">
             <span className="px-1 text-[#8A8175] text-[9px] uppercase font-bold hidden xl:inline">Scenario:</span>
             <button
               type="button"

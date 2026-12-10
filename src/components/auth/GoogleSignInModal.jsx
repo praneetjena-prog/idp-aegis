@@ -38,7 +38,7 @@ export function GoogleSignInModal({ open, onClose }) {
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-[#141B22]/70 backdrop-blur-sm animate-in fade-in duration-200">
       <div 
-        className="w-full max-w-[480px] bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-2xl shadow-[6px_6px_0_#1F2933] dark:shadow-[6px_6px_0_#0F151C] overflow-hidden"
+        className="w-full max-w-[480px] bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-2xl shadow-xl overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
@@ -46,7 +46,7 @@ export function GoogleSignInModal({ open, onClose }) {
         {/* Modal Top Bar */}
         <div className="px-6 py-4 bg-[#FAF8F4] dark:bg-[#141B22] border-b border-[#E6E0D6] dark:border-[#2C3847] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold font-mono text-[13px] shadow-[2px_2px_0_#1F2933] dark:shadow-none">
+            <div className="w-8 h-8 rounded-lg bg-[#2C6E9B] text-white flex items-center justify-center font-bold font-mono text-[13px] shadow-xs">
               <Shield size={16} />
             </div>
             <div>
@@ -93,7 +93,7 @@ export function GoogleSignInModal({ open, onClose }) {
               type="button"
               onClick={handleSignIn}
               disabled={loading || !isSupabaseConfigured}
-              className="w-full py-3 px-4 rounded-xl border-2 border-[#1F2933] dark:border-[#2C3847] bg-[#FFFFFF] dark:bg-[#1A222B] hover:bg-[#FAF8F4] dark:hover:bg-[#202B37] text-[#1F2933] dark:text-[#FAF8F4] font-display text-[14px] font-bold shadow-[3px_3px_0_#1F2933] dark:shadow-[3px_3px_0_#0F151C] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full py-3 px-4 rounded-xl border border-[#C8BEAE] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#1A222B] hover:bg-[#FAF8F4] dark:hover:bg-[#202B37] text-[#1F2933] dark:text-[#FAF8F4] font-display text-[14px] font-bold shadow-xs transition-colors flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {loading ? (
                 <>

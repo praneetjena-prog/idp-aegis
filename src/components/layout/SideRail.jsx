@@ -192,11 +192,8 @@ export const SideRail = React.memo(({
           {isExpandedState ? (
             <>
               <div className="min-w-0">
-                <div className="font-display text-[14px] font-bold text-[#1F2933] dark:text-[#FAF8F4] tracking-tight leading-none">
+                <div className="font-display text-[14px] font-bold text-[#1F2933] dark:text-[#FAF8F4] tracking-tight leading-none truncate">
                   AEGIS
-                </div>
-                <div className="font-mono text-[9px] uppercase tracking-wider text-[#8A8175] mt-1 font-semibold truncate">
-                  Facility Intel
                 </div>
               </div>
 
@@ -256,7 +253,7 @@ export const SideRail = React.memo(({
                       key={item.id}
                       type="button"
                       onClick={() => handleNavClick(item)}
-                      title={`${item.label} — ${item.subtitle}`}
+                      title={item.label}
                       aria-label={item.label}
                       className={`w-full px-2.5 py-2 rounded-lg text-left flex items-center justify-between transition-colors group cursor-pointer focus-visible:ring-2 focus-visible:ring-[#2C6E9B] ${
                         isActive
@@ -271,20 +268,13 @@ export const SideRail = React.memo(({
                             isActive 
                               ? 'text-white' 
                               : item.id === 'alerts' && isFault && alertBadgeCount > 0
-                              ? 'text-[#C05043]'
-                              : 'text-[#6E6558] dark:text-[#9CA3AF] group-hover:text-[#2C6E9B]'
+                              ? 'text-[#C05043] dark:text-[#F87171]'
+                              : 'text-[#6E6558] dark:text-[#9CA3AF] group-hover:text-[#2C6E9B] dark:group-hover:text-[#63B3ED]'
                           }`} 
                         />
-                        <div className="min-w-0 truncate">
-                          <div className="text-[12px] font-medium leading-tight truncate">
-                            {item.label}
-                          </div>
-                          <div className={`text-[9px] font-mono truncate mt-0.5 ${
-                            isActive ? 'text-white/80' : 'text-[#8A8175] dark:text-[#8A8175]'
-                          }`}>
-                            {item.id === 'asset' && assetCode ? `Active: ${assetCode}` : item.subtitle}
-                          </div>
-                        </div>
+                        <span className="text-[12.5px] font-medium leading-tight truncate">
+                          {item.label}
+                        </span>
                       </div>
 
                       {showBadge && (

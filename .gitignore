@@ -38,6 +38,8 @@ __pycache__/
 *.db
 backend/aegis.db
 backend/logs/
+backend/models/*.joblib
+.ipynb_checkpoints/
 
 supabase/.temp/
 docs/esp32/secrets.h

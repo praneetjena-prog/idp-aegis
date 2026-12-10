@@ -29,7 +29,8 @@ export const FacilityOverview = ({
   setTab, 
   onCreateWorkOrder, 
   workOrders = [],
-  onExport 
+  onExport,
+  diagnostics = null
 }) => {
   const isFault = feedMode === 'fault';
   const healthScore = isFault ? 74 : 91;
@@ -147,6 +148,90 @@ export const FacilityOverview = ({
               <QrCode size={14} className="ml-2" />
             </Button>
           </div>
+        </div>
+      </div>
+
+      {/* 1B. 15-Second Shift Briefing + Hardware Doctor + Wait vs. Act Cost Card */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-8 bg-[#FAF8F4] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C6E9B] flex items-center gap-1.5">
+              <Radio size={13} /> 15-Second Shift Briefing &bull; Plain-English AI Summary
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {diagnostics?.calibrationStatus?.calibrated && (
+                <Badge variant="nominal">Calibrated Model ({diagnostics.calibrationStatus.baselineCount} rows)</Badge>
+              )}
+              {diagnostics?.hardwareDoctor?.sensorsDetected?.mpu6050 === 'absent' && (
+                <Badge variant="info">4-Sensor Mode (No MPU6050)</Badge>
+              )}
+            </div>
+          </div>
+
+          <p className="font-sans text-[13px] text-[#1F2933] dark:text-[#FAF8F4] leading-relaxed">
+            {diagnostics?.hardwareDoctor?.hasWiringFault ? (
+              <>
+                <strong>Sensor Wiring Notice:</strong> {diagnostics.hardwareDoctor.summary} Fix the flagged breadboard/pin connection before acting on equipment alerts.
+              </>
+            ) : isFault ? (
+              <>
+                <strong>37 of 38 campus units ran smoothly overnight.</strong> {diagnostics?.faultDiagnosis?.primaryFault || 'AHU-03 Bearing Wear'} ({diagnostics?.faultDiagnosis?.confidencePct || 91}% confidence, {diagnostics?.faultDiagnosis?.stageLabel || 'Stage 3'}). {diagnostics?.faultDiagnosis?.recommendedAction || 'Best slot to inspect is tomorrow 06:00–06:45 before peak load.'}
+              </>
+            ) : (
+              <>
+                <strong>All 38 units ran smoothly.</strong> Residual current draw ({diagnostics?.residualModel?.residualA >= 0 ? `+${diagnostics.residualModel.residualA}` : (diagnostics?.residualModel?.residualA ?? '+0.0')} A vs expected), cooling flow, and thermal rise remain inside the healthy baseline.
+              </>
+            )}
+          </p>
+
+          {diagnostics?.hardwareDoctor?.issues?.length > 0 && (
+            <div className="mt-3 space-y-1.5">
+              {diagnostics.hardwareDoctor.issues.map((iss) => (
+                <div
+                  key={iss.code}
+                  className={`px-3 py-2 rounded-lg border text-[11px] font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-1 ${
+                    iss.severity === 'warning'
+                      ? 'bg-[#B07B1C]/10 border-[#B07B1C]/35 text-[#8B5D12] dark:text-[#E5B85C]'
+                      : 'bg-[#2C6E9B]/10 border-[#2C6E9B]/25 text-[#2C6E9B] dark:text-[#7BB8E8]'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold">[{iss.sensor} • {iss.gpio}] {iss.title}:</span>{' '}
+                    <span className="font-sans">{iss.hint}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-4 bg-[#FFFFFF] dark:bg-[#1A222B] border border-[#D2C9BA] dark:border-[#2C3847] rounded-xl p-4 shadow-xs flex flex-col justify-between">
+          <div>
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8A8175] mb-2">
+              Wait vs. Act Cost Analysis
+            </div>
+            <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+              <div className="p-2 rounded-lg bg-[#2E7D5B]/10 border border-[#2E7D5B]/25">
+                <div className="text-[9px] uppercase text-[#2E7D5B] font-bold">Act Today</div>
+                <div className="text-[16px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
+                  ~${diagnostics?.costAnalysis?.actTodayCostUsd ?? (isFault ? 18 : 0)}
+                </div>
+                <div className="text-[9px] text-[#6E6558] dark:text-[#A0988A]">0h downtime</div>
+              </div>
+              <div className={`p-2 rounded-lg border ${isFault ? 'bg-[#C05043]/10 border-[#C05043]/30' : 'bg-[#FAF8F4] dark:bg-[#141B22] border-[#E6E0D6] dark:border-[#2C3847]'}`}>
+                <div className={`text-[9px] uppercase font-bold ${isFault ? 'text-[#C05043]' : 'text-[#8A8175]'}`}>Wait 7 Days</div>
+                <div className="text-[16px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
+                  ~${diagnostics?.costAnalysis?.wait7dRiskCostUsd ?? (isFault ? 640 : 0)}
+                </div>
+                <div className="text-[9px] text-[#6E6558] dark:text-[#A0988A]">
+                  +{diagnostics?.costAnalysis?.excessKw ?? (isFault ? 2.24 : 0)} kW drag
+                </div>
+              </div>
+            </div>
+          </div>
+          <p className="mt-2.5 text-[10px] font-sans text-[#6E6558] dark:text-[#A0988A] leading-snug">
+            {diagnostics?.costAnalysis?.recommendation || 'Nominal operating efficiency maintained.'}
+          </p>
         </div>
       </div>
 

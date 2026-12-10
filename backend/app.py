@@ -32,6 +32,9 @@ from analytics import (
     analyze_vibration_waveform,
     classify_iso_20816_3,
     compute_diagnostics,
+    fit_and_save_asset_model,
+    get_models_dir,
+    load_asset_model,
 )
 
 app = Flask(__name__)
@@ -161,6 +164,40 @@ def init_db():
             PRIMARY KEY (alert_key, facility_id)
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS diagnostic_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            work_order_id TEXT NOT NULL,
+            asset_id TEXT DEFAULT 'AHU-03',
+            facility_id TEXT DEFAULT 'FACILITY-01',
+            predicted_fault TEXT,
+            actual_finding TEXT NOT NULL,
+            notes TEXT DEFAULT '',
+            feature_snapshot_json TEXT DEFAULT '{}',
+            submitted_by TEXT,
+            created_at TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS asset_baselines (
+            asset_id TEXT NOT NULL,
+            facility_id TEXT NOT NULL DEFAULT 'FACILITY-01',
+            baseline_count INTEGER DEFAULT 0,
+            has_vibration INTEGER DEFAULT 1,
+            model_path TEXT,
+            trained_by TEXT,
+            trained_at TEXT,
+            PRIMARY KEY (asset_id, facility_id)
+        )
+    """)
+    for col_stmt in (
+        "ALTER TABLE sensor_data ADD COLUMN is_baseline INTEGER DEFAULT 0",
+        "ALTER TABLE sensor_data ADD COLUMN mpu_connected INTEGER DEFAULT 1",
+    ):
+        try:
+            conn.execute(col_stmt)
+        except sqlite3.OperationalError:
+            pass
 
     # Calendar Integrations & Synchronized Events Tables
     conn.execute("""
@@ -1914,6 +1951,60 @@ def get_log_dir():
     return log_dir
 
 
+def get_models_dir_path():
+    custom_dir = app.config.get("MODELS_DIR") or os.environ.get("AEGIS_MODELS_DIR")
+    return get_models_dir(custom_dir)
+
+
+def _get_recent_feedback(conn, asset_id="AHU-03", facility_id="FACILITY-01", limit=30):
+    try:
+        rows = conn.execute(
+            """
+            SELECT work_order_id, asset_id, predicted_fault, actual_finding, notes, feature_snapshot_json, created_at
+            FROM diagnostic_feedback
+            WHERE facility_id = ? AND (asset_id = ? OR asset_id IS NULL OR asset_id = '')
+            ORDER BY id DESC LIMIT ?
+            """,
+            (facility_id, asset_id, limit),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+    parsed = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["feature_snapshot"] = json.loads(item.get("feature_snapshot_json") or "{}")
+        except (TypeError, ValueError):
+            item["feature_snapshot"] = {}
+        parsed.append(item)
+    return parsed
+
+
+def _upsert_asset_baseline(conn, artifact, facility_id="FACILITY-01", trained_by="hardware-button"):
+    conn.execute(
+        """
+        INSERT INTO asset_baselines (asset_id, facility_id, baseline_count, has_vibration, model_path, trained_by, trained_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(asset_id, facility_id) DO UPDATE SET
+            baseline_count = excluded.baseline_count,
+            has_vibration = excluded.has_vibration,
+            model_path = excluded.model_path,
+            trained_by = excluded.trained_by,
+            trained_at = excluded.trained_at
+        """,
+        (
+            artifact["asset_id"],
+            facility_id,
+            int(artifact.get("baseline_count") or 0),
+            1 if artifact.get("has_vibration") else 0,
+            artifact.get("model_path") or "",
+            trained_by,
+            artifact.get("trained_at") or datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+
+
 def append_daily_telemetry_log(record):
     """Appends incoming hardware telemetry to daily rotated CSV & JSONL archives."""
     try:
@@ -2114,17 +2205,31 @@ def receive_sensor_data():
         if gas is not None and gas > 2000:
             anomalies.append("Air Quality / Smoke Anomaly (>2000)")
 
-        if any("Critical" in a or "Overheating" in a or "Overcurrent" in a for a in anomalies):
-            status = "Alert"
-        elif len(anomalies) > 0:
-            status = "Warning"
+        calibration_mode = bool(data.get("calibration_mode"))
+        has_vib_payload = (vibration is not None) or (isinstance(vib_samples, list) and len(vib_samples) >= 8)
+        mpu_connected = False if (data.get("mpu_connected") is False or not has_vib_payload) else True
+
+        if calibration_mode:
+            anomalies = []
+            status = "Normal"
+        else:
+            if any("Critical" in a or "Overheating" in a or "Overcurrent" in a for a in anomalies):
+                status = "Alert"
+            elif len(anomalies) > 0:
+                status = "Warning"
 
         timestamp = datetime.now(timezone.utc).isoformat()
+        is_baseline_flag = 1 if calibration_mode else 0
+        mpu_flag = 1 if mpu_connected else 0
 
         conn = get_db()
         hist_rows = [dict(r) for r in reversed(
             conn.execute("SELECT * FROM sensor_data ORDER BY id DESC LIMIT 60").fetchall()
         )]
+        for hr in hist_rows:
+            if "mpu_connected" in hr and hr["mpu_connected"] is not None:
+                hr["mpu_connected"] = bool(hr["mpu_connected"])
+
         current_sample = {
             "device_id": device_id,
             "asset_id": asset_id,
@@ -2139,22 +2244,47 @@ def receive_sensor_data():
             "dominant_freq_hz": dominant_freq_hz,
             "bpfo_band_rms": bpfo_band_rms,
             "status": status,
+            "is_baseline": is_baseline_flag,
+            "mpu_connected": mpu_connected,
             "timestamp": timestamp,
         }
-        diag = compute_diagnostics(hist_rows + [current_sample])
+        models_dir_path = get_models_dir_path()
+        model_artifact = load_asset_model(asset_id, models_dir=models_dir_path)
+        feedback_rows = _get_recent_feedback(conn, asset_id, "FACILITY-01")
+        diag = compute_diagnostics(
+            hist_rows + [current_sample],
+            asset_id=asset_id,
+            model_artifact=model_artifact,
+            feedback_rows=feedback_rows,
+            models_dir=models_dir_path,
+        )
         anomaly_score = diag["isolationForest"]["anomalyScore"]
         current_sample["anomaly_score"] = anomaly_score
 
         conn.execute("""
             INSERT INTO sensor_data 
             (device_id, asset_id, temperature, humidity, vibration, current, flow, light, gas,
-             crest_factor, dominant_freq_hz, bpfo_band_rms, anomaly_score, status, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             crest_factor, dominant_freq_hz, bpfo_band_rms, anomaly_score, status, is_baseline, mpu_connected, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             device_id, asset_id, temperature, humidity, vibration, current, flow, light, gas,
-            crest_factor, dominant_freq_hz, bpfo_band_rms, anomaly_score, status, timestamp,
+            crest_factor, dominant_freq_hz, bpfo_band_rms, anomaly_score, status, is_baseline_flag, mpu_flag, timestamp,
         ))
         conn.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (timestamp, device_id))
+
+        recalibrated = False
+        if calibration_mode:
+            cal_rows = [dict(r) for r in reversed(
+                conn.execute(
+                    "SELECT * FROM sensor_data WHERE asset_id = ? AND is_baseline = 1 ORDER BY id DESC LIMIT 60",
+                    (asset_id,),
+                ).fetchall()
+            )]
+            if len(cal_rows) >= 8:
+                artifact = fit_and_save_asset_model(cal_rows, asset_id=asset_id, models_dir=models_dir_path)
+                _upsert_asset_baseline(conn, artifact, facility_id="FACILITY-01", trained_by=f"esp32:{device_id}")
+                recalibrated = True
+
         conn.commit()
         conn.close()
 
@@ -2188,6 +2318,9 @@ def receive_sensor_data():
             "dominant_freq_hz": dominant_freq_hz,
             "bpfo_band_rms": bpfo_band_rms,
             "iso20816": diag["iso20816"],
+            "hardwareDoctor": diag["hardwareDoctor"],
+            "faultDiagnosis": diag["faultDiagnosis"],
+            "recalibrated": recalibrated,
             "timestamp": timestamp
         }), 201
 
@@ -2304,10 +2437,24 @@ def get_ml_diagnostics():
         "SELECT id, label, last_seen_at FROM devices WHERE facility_id = ? ORDER BY created_at ASC LIMIT 1",
         (auth_info["facility_id"],),
     ).fetchone()
+    chronological = [dict(r) for r in reversed(rows)]
+    for row_item in chronological:
+        if "mpu_connected" in row_item and row_item["mpu_connected"] is not None:
+            row_item["mpu_connected"] = bool(row_item["mpu_connected"])
+
+    effective_asset = asset_id or (chronological[-1].get("asset_id") if chronological else "AHU-03")
+    models_dir_path = get_models_dir_path()
+    model_artifact = load_asset_model(effective_asset, models_dir=models_dir_path)
+    feedback_rows = _get_recent_feedback(conn, effective_asset, auth_info["facility_id"])
     conn.close()
 
-    chronological = [dict(r) for r in reversed(rows)]
-    result = compute_diagnostics(chronological)
+    result = compute_diagnostics(
+        chronological,
+        asset_id=effective_asset,
+        model_artifact=model_artifact,
+        feedback_rows=feedback_rows,
+        models_dir=models_dir_path,
+    )
 
     last_seen = dev["last_seen_at"] if dev else None
     online = False
@@ -2327,6 +2474,79 @@ def get_ml_diagnostics():
         "online": online,
     }
     return jsonify(result), 200
+
+
+@app.route("/api/ml/calibrate", methods=["POST"])
+def calibrate_asset_baseline():
+    """Fits HuberRegressor + RobustScaler + IsolationForest on healthy rows and persists .joblib artifact."""
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    asset_id = str(data.get("asset") or data.get("asset_id") or "AHU-03").strip() or "AHU-03"
+    limit = min(max(int(data.get("limit") or 60), 10), 300)
+    custom_rows = data.get("rows") if isinstance(data.get("rows"), list) else None
+
+    conn = get_db()
+    if custom_rows is not None:
+        baseline_rows = custom_rows
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM sensor_data
+            WHERE asset_id = ? AND (is_baseline = 1 OR status = 'Normal')
+            ORDER BY id DESC LIMIT ?
+            """,
+            (asset_id, limit),
+        ).fetchall()
+        if len(rows) < 6:
+            rows = conn.execute(
+                "SELECT * FROM sensor_data WHERE asset_id = ? ORDER BY id DESC LIMIT ?",
+                (asset_id, limit),
+            ).fetchall()
+        baseline_rows = [dict(r) for r in reversed(rows)]
+        for br in baseline_rows:
+            if "mpu_connected" in br and br["mpu_connected"] is not None:
+                br["mpu_connected"] = bool(br["mpu_connected"])
+
+    if len(baseline_rows) < 6:
+        conn.close()
+        return jsonify({
+            "error": "At least 6 healthy telemetry samples are required to calibrate this unit's ML baseline.",
+            "sampleCount": len(baseline_rows),
+        }), 400
+
+    models_dir_path = get_models_dir_path()
+    try:
+        artifact = fit_and_save_asset_model(baseline_rows, asset_id=asset_id, models_dir=models_dir_path)
+    except ValueError as exc:
+        conn.close()
+        return jsonify({"error": str(exc)}), 400
+
+    _upsert_asset_baseline(
+        conn,
+        artifact,
+        facility_id=auth_info["facility_id"],
+        trained_by=auth_info.get("email") or auth_info.get("user_id") or "operator",
+    )
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        "message": f"Baseline model calibrated for {asset_id} ({artifact['baseline_count']} samples).",
+        "asset": asset_id,
+        "baselineCount": artifact["baseline_count"],
+        "hasVibration": bool(artifact["has_vibration"]),
+        "trainedAt": artifact["trained_at"],
+        "calibrationStatus": {
+            "calibrated": True,
+            "assetId": asset_id,
+            "baselineCount": artifact["baseline_count"],
+            "trainedAt": artifact["trained_at"],
+            "hasVibrationSensor": bool(artifact["has_vibration"]),
+        },
+    }), 200
 
 
 @app.route("/api/telemetry/daily-logs", methods=["GET"])
@@ -2465,6 +2685,114 @@ def update_work_order(wo_id):
     updated = conn.execute("SELECT * FROM work_orders WHERE id = ?", (wo_id,)).fetchone()
     conn.close()
     return jsonify(dict(updated)), 200
+
+
+@app.route("/api/work-orders/<wo_id>/feedback", methods=["POST"])
+def submit_work_order_feedback(wo_id):
+    """Records 1-tap technician physical outcome to tune anomaly thresholds & fault classification."""
+    auth_info, auth_err = require_facility_access({"technician", "manager"})
+    if auth_err:
+        return auth_err
+
+    data = request.get_json(silent=True) or {}
+    finding = str(data.get("actual_finding") or "").strip().lower()
+    allowed_findings = {"bearing_wear", "loose_belt", "clogged_filter", "thermal_overload", "false_alarm", "other"}
+    if finding not in allowed_findings:
+        return jsonify({"error": f"Invalid finding '{finding}'. Allowed: {sorted(allowed_findings)}"}), 400
+
+    predicted_fault = str(data.get("predicted_fault") or "").strip()
+    notes = str(data.get("notes") or "").strip()[:300]
+
+    conn = get_db()
+    wo = conn.execute(
+        "SELECT * FROM work_orders WHERE id = ? AND facility_id = ?",
+        (wo_id, auth_info["facility_id"]),
+    ).fetchone()
+    if not wo:
+        conn.close()
+        return jsonify({"error": f"Work Order #{wo_id} not found"}), 404
+
+    asset_id = str(wo["asset"] or "AHU-03")
+    latest_row = conn.execute(
+        "SELECT temperature, humidity, vibration, current, flow, crest_factor, bpfo_band_rms FROM sensor_data WHERE asset_id = ? ORDER BY id DESC LIMIT 1",
+        (asset_id,),
+    ).fetchone()
+    if not latest_row:
+        latest_row = conn.execute(
+            "SELECT temperature, humidity, vibration, current, flow, crest_factor, bpfo_band_rms FROM sensor_data ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    snapshot = dict(latest_row) if latest_row else {}
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    conn.execute(
+        """
+        INSERT INTO diagnostic_feedback
+        (work_order_id, asset_id, facility_id, predicted_fault, actual_finding, notes, feature_snapshot_json, submitted_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            wo_id,
+            asset_id,
+            auth_info["facility_id"],
+            predicted_fault,
+            finding,
+            notes,
+            json.dumps(snapshot),
+            auth_info.get("email") or auth_info.get("user_id") or "technician",
+            created_at,
+        ),
+    )
+
+    if data.get("mark_completed") is True and wo["status"] != "completed":
+        conn.execute(
+            "UPDATE work_orders SET status = 'completed', updated_at = ? WHERE id = ? AND facility_id = ?",
+            (created_at, wo_id, auth_info["facility_id"]),
+        )
+
+    conn.commit()
+    total_fb = conn.execute(
+        "SELECT COUNT(*) FROM diagnostic_feedback WHERE facility_id = ?",
+        (auth_info["facility_id"],),
+    ).fetchone()[0]
+    conn.close()
+
+    return jsonify({
+        "success": True,
+        "workOrderId": wo_id,
+        "asset": asset_id,
+        "actualFinding": finding,
+        "totalFeedbackCount": total_fb,
+        "createdAt": created_at,
+    }), 201
+
+
+@app.route("/api/ml/feedback", methods=["GET"])
+def list_ml_feedback():
+    """Returns technician feedback outcomes for Active Learning transparency."""
+    auth_info, auth_err = require_facility_access()
+    if auth_err:
+        return auth_err
+
+    asset_id = (request.args.get("asset_id") or request.args.get("asset") or "").strip()
+    conn = get_db()
+    if asset_id:
+        rows = conn.execute(
+            "SELECT * FROM diagnostic_feedback WHERE facility_id = ? AND asset_id = ? ORDER BY id DESC LIMIT 50",
+            (auth_info["facility_id"], asset_id),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM diagnostic_feedback WHERE facility_id = ? ORDER BY id DESC LIMIT 50",
+            (auth_info["facility_id"],),
+        ).fetchall()
+    conn.close()
+
+    items = [dict(r) for r in rows]
+    counts = {}
+    for item in items:
+        f = item.get("actual_finding") or "other"
+        counts[f] = counts.get(f, 0) + 1
+    return jsonify({"feedback": items, "counts": counts}), 200
 
 
 @app.route("/api/work-orders", methods=["DELETE"])

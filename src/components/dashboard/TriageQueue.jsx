@@ -13,7 +13,8 @@ import {
   ChevronDown, 
   ChevronUp, 
   Package, 
-  CheckCircle2 
+  CheckCircle2,
+  Activity 
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -23,12 +24,30 @@ export const TriageQueue = ({
   acknowledged = new Set(), 
   onAcknowledge, 
   workOrders = [], 
-  onPrintFieldSheet 
+  onPrintFieldSheet,
+  diagnostics = null,
+  liveValues = null,
+  verifyFixMode = false,
+  onToggleVerifyFix = null
 }) => {
   const { user, permissions } = useAuth();
   const role = user?.role || 'manager';
   const isReadOnly = permissions?.isReadOnly;
   const [activeDrawer, setActiveDrawer] = useState(null); // 'sop' | 'parts' | null
+  const [localVerifyOpen, setLocalVerifyOpen] = useState(false);
+
+  const isVerifyActive = Boolean(onToggleVerifyFix ? verifyFixMode : localVerifyOpen);
+  const handleVerifyToggle = () => {
+    if (onToggleVerifyFix) onToggleVerifyFix();
+    else setLocalVerifyOpen((v) => !v);
+  };
+
+  const liveVib = liveValues?.vib ?? diagnostics?.latest?.vibration ?? null;
+  const liveCur = liveValues?.cur ?? diagnostics?.latest?.current ?? 17.6;
+  const hasMpu = diagnostics?.hardwareDoctor?.sensorsDetected?.mpu6050 !== 'absent';
+  const verifyPassed = hasMpu && liveVib != null ? Number(liveVib) <= 2.2 : Number(liveCur) <= 14.8;
+  const faultConfidence = diagnostics?.faultDiagnosis?.confidencePct ?? 91;
+  const faultName = diagnostics?.faultDiagnosis?.primaryFault || 'Bearing Degradation';
 
   const isDispatched = workOrders?.some(w => w.asset === 'AHU-03' || w.id === '8821');
 
@@ -52,7 +71,7 @@ export const TriageQueue = ({
           <div className="flex items-center gap-2">
             <span className="font-mono text-[11px] text-[#C05043] font-semibold flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-[#C05043] animate-pulse" />
-              91% Confidence • Bearing Degradation
+              {faultConfidence}% Confidence • {faultName}
             </span>
             <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#FAF8F4] dark:bg-[#141B22] border border-[#D2C9BA] dark:border-[#2C3847] text-[#8A8175]">
               Window: 7 Days (RUL ~168h)
@@ -87,7 +106,15 @@ export const TriageQueue = ({
         {/* Explainability & Drawers Row */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
           <div className="text-[#554D42] dark:text-[#C5BCAD]">
-            <span className="font-semibold text-[#1F2933] dark:text-[#FAF8F4]">Correlation chain:</span> Vibration ↑ (6.8 mm/s) + Current ↑ (17.6A) + ΔT ↓ (-3.1°C) → Mechanical Drag.
+            <div>
+              <span className="font-semibold text-[#1F2933] dark:text-[#FAF8F4]">Correlation chain:</span>{' '}
+              {diagnostics?.faultDiagnosis?.explanation || 'Vibration ↑ (6.8 mm/s) + Current ↑ (17.6A) + ΔT ↓ (-3.1°C) → Mechanical Drag.'}
+            </div>
+            {diagnostics?.costAnalysis?.recommendation && (
+              <div className="text-[10px] text-[#B07B1C] dark:text-[#E5B85C] mt-0.5 font-semibold">
+                Wait vs. Act: {diagnostics.costAnalysis.recommendation}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -211,7 +238,15 @@ export const TriageQueue = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant={isVerifyActive ? 'teal' : 'secondary'}
+              size="sm"
+              onClick={handleVerifyToggle}
+              title="Toggle 1-second live telemetry check beside the unit"
+            >
+              <Activity size={12} className="mr-1" /> {isVerifyActive ? 'Stop Live Verify' : 'Verify Fix Live (1s)'}
+            </Button>
             <Button variant="secondary" size="sm" onClick={onViewTelemetry}>
               <Eye size={12} className="mr-1" /> View Trends
             </Button>
@@ -240,6 +275,32 @@ export const TriageQueue = ({
             )}
           </div>
         </div>
+
+        {/* Pocket Companion: Verify Fix Live (1-second rapid meter) */}
+        {isVerifyActive && (
+          <div className={`mt-3 p-3.5 rounded-lg border-2 font-mono text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in ${
+            verifyPassed
+              ? 'bg-[#2E7D5B]/10 border-[#2E7D5B] text-[#2E7D5B]'
+              : 'bg-[#FAF8F4] dark:bg-[#141B22] border-[#2C6E9B] text-[#1F2933] dark:text-[#FAF8F4]'
+          }`}>
+            <div>
+              <div className="text-[10px] uppercase font-bold tracking-wider flex items-center gap-1.5">
+                <Activity size={12} className="animate-pulse" />
+                Pocket Companion &bull; Live 1s Repair Verification Meter
+              </div>
+              <div className="mt-1 font-sans text-[12px]">
+                {hasMpu && liveVib != null ? (
+                  <>Live Vibration: <strong>{Number(liveVib).toFixed(2)} mm/s</strong> (Target &le; 2.20 mm/s) &bull; Current: <strong>{Number(liveCur).toFixed(2)} A</strong></>
+                ) : (
+                  <>Live Motor Current: <strong>{Number(liveCur).toFixed(2)} A</strong> (Target &le; 14.8 A) &bull; Residual: <strong>{diagnostics?.residualModel?.residualA ?? 0} A</strong></>
+                )}
+              </div>
+            </div>
+            <Badge variant={verifyPassed ? 'nominal' : 'attention'}>
+              {verifyPassed ? '✓ Repair Verified — Within Healthy Envelope' : 'Monitoring 1s Stream... Tighten / Lubricate'}
+            </Badge>
+          </div>
+        )}
       </Card>
 
       {/* 2. Advisory Card: CW-Pump-02 */}
@@ -277,6 +338,32 @@ export const TriageQueue = ({
             </Button>
           </div>
         </div>
+
+        {/* Pocket Companion: Verify Fix Live (1-second rapid meter) */}
+        {isVerifyActive && (
+          <div className={`mt-3 p-3.5 rounded-lg border-2 font-mono text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in ${
+            verifyPassed
+              ? 'bg-[#2E7D5B]/10 border-[#2E7D5B] text-[#2E7D5B]'
+              : 'bg-[#FAF8F4] dark:bg-[#141B22] border-[#2C6E9B] text-[#1F2933] dark:text-[#FAF8F4]'
+          }`}>
+            <div>
+              <div className="text-[10px] uppercase font-bold tracking-wider flex items-center gap-1.5">
+                <Activity size={12} className="animate-pulse" />
+                Pocket Companion &bull; Live 1s Repair Verification Meter
+              </div>
+              <div className="mt-1 font-sans text-[12px]">
+                {hasMpu && liveVib != null ? (
+                  <>Live Vibration: <strong>{Number(liveVib).toFixed(2)} mm/s</strong> (Target &le; 2.20 mm/s) &bull; Current: <strong>{Number(liveCur).toFixed(2)} A</strong></>
+                ) : (
+                  <>Live Motor Current: <strong>{Number(liveCur).toFixed(2)} A</strong> (Target &le; 14.8 A) &bull; Residual: <strong>{diagnostics?.residualModel?.residualA ?? 0} A</strong></>
+                )}
+              </div>
+            </div>
+            <Badge variant={verifyPassed ? 'nominal' : 'attention'}>
+              {verifyPassed ? '✓ Repair Verified — Within Healthy Envelope' : 'Monitoring 1s Stream... Tighten / Lubricate'}
+            </Badge>
+          </div>
+        )}
       </Card>
 
       {/* 3. Optimization Card: VAV-4B */}
@@ -306,6 +393,32 @@ export const TriageQueue = ({
             </Button>
           </div>
         </div>
+
+        {/* Pocket Companion: Verify Fix Live (1-second rapid meter) */}
+        {isVerifyActive && (
+          <div className={`mt-3 p-3.5 rounded-lg border-2 font-mono text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in ${
+            verifyPassed
+              ? 'bg-[#2E7D5B]/10 border-[#2E7D5B] text-[#2E7D5B]'
+              : 'bg-[#FAF8F4] dark:bg-[#141B22] border-[#2C6E9B] text-[#1F2933] dark:text-[#FAF8F4]'
+          }`}>
+            <div>
+              <div className="text-[10px] uppercase font-bold tracking-wider flex items-center gap-1.5">
+                <Activity size={12} className="animate-pulse" />
+                Pocket Companion &bull; Live 1s Repair Verification Meter
+              </div>
+              <div className="mt-1 font-sans text-[12px]">
+                {hasMpu && liveVib != null ? (
+                  <>Live Vibration: <strong>{Number(liveVib).toFixed(2)} mm/s</strong> (Target &le; 2.20 mm/s) &bull; Current: <strong>{Number(liveCur).toFixed(2)} A</strong></>
+                ) : (
+                  <>Live Motor Current: <strong>{Number(liveCur).toFixed(2)} A</strong> (Target &le; 14.8 A) &bull; Residual: <strong>{diagnostics?.residualModel?.residualA ?? 0} A</strong></>
+                )}
+              </div>
+            </div>
+            <Badge variant={verifyPassed ? 'nominal' : 'attention'}>
+              {verifyPassed ? '✓ Repair Verified — Within Healthy Envelope' : 'Monitoring 1s Stream... Tighten / Lubricate'}
+            </Badge>
+          </div>
+        )}
       </Card>
     </div>
   );

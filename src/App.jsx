@@ -454,8 +454,10 @@ function OperationalCockpit({
     createWorkOrder,
     updateWorkOrderStatus,
     clearDispatchedWorkOrders,
+    submitWorkOrderFeedback,
   } = useSharedWorkOrders({ user, isSupabaseConfigured });
   const { acknowledged, toggleAcknowledge } = useSharedAcknowledgements({ user, isSupabaseConfigured });
+  const [verifyFixMode, setVerifyFixMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showFieldSheet, setShowFieldSheet] = useState(false);
   const [telemetryFilter, setTelemetryFilter] = useState('all');
@@ -484,12 +486,12 @@ function OperationalCockpit({
     backendStatus, 
     backendAnomalies, 
     recordCount 
-  } = useLiveFeed(feedMode);
+  } = useLiveFeed(feedMode, { verifyMode: verifyFixMode });
 
   const effectiveFeedMode = isLive && backendStatus
     ? (backendStatus === 'Alert' || backendStatus === 'Warning' ? 'fault' : 'normal')
     : feedMode;
-  const diagnostics = useDiagnostics({ mode: effectiveFeedMode, params, liveValues, isLive });
+  const diagnostics = useDiagnostics({ mode: effectiveFeedMode, params, liveValues, isLive, fastPoll: verifyFixMode });
 
   const overviewRef = useRef(null);
   const telemetryRef = useRef(null);
@@ -522,6 +524,18 @@ function OperationalCockpit({
     await updateWorkOrderStatus(woId, nextStatus);
     playDispatchChime();
     showToast(`Work Order #${woId} marked ${nextStatus.replace('_', ' ')}`);
+  };
+
+  const handleSubmitWorkOrderFeedback = async (woId, actualFinding, title) => {
+    await submitWorkOrderFeedback({
+      workOrderId: woId,
+      actualFinding,
+      predictedFault: diagnostics?.faultDiagnosis?.primaryFault || title || '',
+      markCompleted: true,
+    });
+    diagnostics?.refreshDiagnostics?.();
+    playDispatchChime();
+    showToast(`Work Order #${woId} closed • ML learned "${actualFinding.replace('_', ' ')}"`);
   };
 
   const handleClearWorkOrders = async () => {
@@ -722,6 +736,7 @@ function OperationalCockpit({
               onCreateWorkOrder={handleCreateWorkOrder}
               workOrders={workOrders}
               onExport={handleExport}
+              diagnostics={diagnostics}
             />
           )}
 
@@ -779,6 +794,7 @@ function OperationalCockpit({
                       onExport={handleExport} 
                       onClear={handleClearWorkOrders} 
                       onUpdateStatus={handleUpdateWorkOrderStatus}
+                      onSubmitFeedback={handleSubmitWorkOrderFeedback}
                       syncSource={workOrderSyncSource}
                       onOpenCalendar={() => setTab('calendar')} 
                     />
@@ -1083,6 +1099,8 @@ function OperationalCockpit({
               feedMode={effectiveFeedMode}
               liveValues={liveValues}
               diagnostics={diagnostics}
+              verifyFixMode={verifyFixMode}
+              onToggleVerifyFix={() => setVerifyFixMode((v) => !v)}
               range={range}
               setRange={setRange}
               workOrders={workOrders}
@@ -1185,6 +1203,7 @@ function OperationalCockpit({
         saving={saving}
         isLive={isLive}
         lastSeen={lastSeen}
+        diagnostics={diagnostics}
       />
     </div>
   );

@@ -31,7 +31,7 @@ import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { DEFAULT_PARAMS } from '@/lib/facility';
 import { getDeviceCredentials } from '@/lib/devices.functions';
-import { buildApiUrl } from '@/lib/api';
+import { apiFetch, buildApiUrl } from '@/lib/api';
 import { useAuth } from '../../context/AuthContext';
 
 const PRESETS = [
@@ -107,7 +107,7 @@ const CopyRow = ({ label, value }) => {
   );
 };
 
-export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, lastSeen }) => {
+export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, lastSeen, diagnostics = null }) => {
   const { user, permissions, roleConfig } = useAuth();
   const canEdit = Boolean(permissions?.canEditThresholds);
   const [draft, setDraft] = useState(params);
@@ -115,6 +115,9 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
   const [device, setDevice] = useState(null);
   const [calibrating, setCalibrating] = useState(false);
   const [calibrationSuccess, setCalibrationSuccess] = useState(false);
+  const [mlCalibrating, setMlCalibrating] = useState(false);
+  const [mlCalResult, setMlCalResult] = useState(null);
+  const [mlCalError, setMlCalError] = useState(null);
   const [activePreset, setActivePreset] = useState('iso_standard');
   const [saveSuccessNotice, setSaveSuccessNotice] = useState(false);
 
@@ -207,6 +210,35 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
       setCalibrationSuccess(true);
       setTimeout(() => setCalibrationSuccess(false), 4000);
     }, 1800);
+  };
+
+  const handleLearnBaseline = async () => {
+    if (!canEdit || mlCalibrating) return;
+    setMlCalibrating(true);
+    setMlCalResult(null);
+    setMlCalError(null);
+    try {
+      const res = await apiFetch('/api/ml/calibrate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ asset: draft?.assetTag || 'AHU-03', limit: 60 }),
+      });
+      if (!res) {
+        setMlCalError('Backend server unreachable. Start Flask backend to train and save the .joblib baseline model.');
+      } else {
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setMlCalError(payload.error || 'Calibration failed (need >= 6 healthy telemetry rows).');
+        } else {
+          setMlCalResult(payload.message || `Learned healthy fingerprint (${payload.baselineCount} samples).`);
+          diagnostics?.refreshDiagnostics?.();
+        }
+      }
+    } catch {
+      setMlCalError('Unable to reach /api/ml/calibrate endpoint.');
+    } finally {
+      setMlCalibrating(false);
+    }
   };
 
   const handleSave = async () => {
@@ -662,6 +694,43 @@ export const SettingsPanel = ({ open, onClose, params, onSave, saving, isLive, l
           {/* TAB 3: SENSOR CALIBRATION */}
           {tab === 'calibration' && (
             <div className="space-y-4">
+              {/* Per-Asset Healthy ML Fingerprint Calibration */}
+              <div className="bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#2C6E9B]/50 dark:border-[#2C3847] rounded-xl p-4 shadow-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-[11px] font-bold uppercase text-[#1F2933] dark:text-[#FAF8F4] flex items-center gap-1.5">
+                      <Sparkles size={14} className="text-[#2E7D5B]" /> Learn Healthy Machine Fingerprint (Huber + IsolationForest)
+                    </div>
+                    <p className="text-[11px] text-[#6E6558] dark:text-[#A99F90] mt-1 font-sans">
+                      Trains a persistent per-unit baseline model (<code className="font-mono">backend/models/{draft?.assetTag || 'AHU-03'}.joblib</code>) on healthy operating telemetry, or hold ESP32 <strong>BOOT (GPIO 0)</strong> for 3s to auto-capture a 30-second physical baseline.
+                    </p>
+                  </div>
+                  <Badge variant={diagnostics?.calibrationStatus?.calibrated ? 'nominal' : 'neutral'}>
+                    {diagnostics?.calibrationStatus?.calibrated
+                      ? `Calibrated (${diagnostics.calibrationStatus.baselineCount} rows)`
+                      : 'Cold-Start Synthetic'}
+                  </Badge>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canEdit || mlCalibrating}
+                    onClick={handleLearnBaseline}
+                    className="bg-[#2E7D5B] text-white font-mono hover:bg-[#25694B]"
+                  >
+                    {mlCalibrating ? 'Training Baseline Model...' : 'Learn Healthy Baseline Now'}
+                  </Button>
+                  {mlCalResult && (
+                    <span className="text-[11px] font-mono font-bold text-[#2E7D5B]">{mlCalResult}</span>
+                  )}
+                  {mlCalError && (
+                    <span className="text-[11px] font-mono font-semibold text-[#C05043]">{mlCalError}</span>
+                  )}
+                </div>
+              </div>
+
               {/* Tare Accelerometer */}
               <div className="bg-[#FFFFFF] dark:bg-[#1A222B] border-2 border-[#1F2933] dark:border-[#2C3847] rounded-xl p-4 shadow-xs">
                 <div className="flex items-center justify-between">

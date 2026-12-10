@@ -35,7 +35,9 @@ export function AlertsTriageView({
   onViewTelemetry,
   onPrintFieldSheet,
   onExport,
-  onSelectAsset
+  onSelectAsset,
+  verifyFixMode = false,
+  onToggleVerifyFix = null
 }) {
   const [subView, setSubView] = useState('queue'); // 'queue' | 'telemetry' | 'correlation'
   const isFault = feedMode === 'fault';
@@ -137,6 +139,10 @@ export function AlertsTriageView({
               onAcknowledge={onAcknowledge}
               workOrders={workOrders}
               onPrintFieldSheet={onPrintFieldSheet}
+              diagnostics={diagnostics}
+              liveValues={liveValues}
+              verifyFixMode={verifyFixMode}
+              onToggleVerifyFix={onToggleVerifyFix}
             />
           </div>
         </div>

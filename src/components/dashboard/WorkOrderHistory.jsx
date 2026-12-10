@@ -11,12 +11,40 @@ export const WorkOrderHistory = React.memo(({
   onExport,
   onClear,
   onUpdateStatus,
+  onSubmitFeedback,
   syncSource = 'local',
   onOpenCalendar
 }) => {
   const { user } = useAuth();
   const role = user?.role || 'manager';
   const canMutate = role === 'technician' || role === 'manager';
+  const [feedbackWoId, setFeedbackWoId] = React.useState(null);
+  const [loggedFeedback, setLoggedFeedback] = React.useState({});
+
+  const FEEDBACK_CHOICES = [
+    { id: 'bearing_wear', label: 'Bearing Wear' },
+    { id: 'loose_belt', label: 'Loose Belt' },
+    { id: 'clogged_filter', label: 'Clogged Filter' },
+    { id: 'false_alarm', label: 'False Alarm' },
+  ];
+
+  const handleCompleteClick = (wo) => {
+    if (onSubmitFeedback) {
+      setFeedbackWoId((prev) => (prev === wo.id ? null : wo.id));
+    } else if (onUpdateStatus) {
+      onUpdateStatus(wo.id, 'completed');
+    }
+  };
+
+  const handleFeedbackSelect = async (wo, findingId) => {
+    setFeedbackWoId(null);
+    setLoggedFeedback((prev) => ({ ...prev, [wo.id]: findingId }));
+    if (onSubmitFeedback) {
+      await onSubmitFeedback(wo.id, findingId, wo.title);
+    } else if (onUpdateStatus) {
+      await onUpdateStatus(wo.id, 'completed');
+    }
+  };
 
   // Deduplicate seeded baseline with live workOrders, prioritizing persisted state
   const byId = new Map();
@@ -73,39 +101,83 @@ export const WorkOrderHistory = React.memo(({
       </CardHeader>
       <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
         {history.map((wo) => (
-          <div key={wo.id} className="flex items-center gap-3 p-2.5 bg-[#F1EDE6] dark:bg-[#141B22] border border-[#E6E0D6] dark:border-[#2C3847] rounded-lg hover:border-[#D2C9BA] transition-colors">
-            <div className={`w-7 h-7 rounded-md flex items-center justify-center border shrink-0 ${wo.status === 'completed' ? 'bg-[#2E7D5B]/10 border-[#2E7D5B]/20 text-[#2E7D5B]' : wo.status === 'in_progress' ? 'bg-[#B07B1C]/10 border-[#B07B1C]/20 text-[#B07B1C]' : 'bg-[#2C6E9B]/10 border-[#2C6E9B]/20 text-[#2C6E9B]'}`}>
-              {wo.status === 'completed' ? <Check size={12} /> : wo.status === 'in_progress' ? <Clock size={12} /> : <Wrench size={12} />}
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[11px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">#{wo.id}</span>
-                <span className="font-mono text-[10px] text-[#6E6558] dark:text-[#A0988A]">{wo.asset}</span>
-                <Badge variant={wo.status === 'completed' ? 'nominal' : wo.status === 'in_progress' ? 'attention' : 'info'}>{wo.status}</Badge>
+          <div key={wo.id} className="p-2.5 bg-[#F1EDE6] dark:bg-[#141B22] border border-[#E6E0D6] dark:border-[#2C3847] rounded-lg hover:border-[#D2C9BA] transition-colors">
+            <div className="flex items-center gap-3">
+              <div className={`w-7 h-7 rounded-md flex items-center justify-center border shrink-0 ${wo.status === 'completed' ? 'bg-[#2E7D5B]/10 border-[#2E7D5B]/20 text-[#2E7D5B]' : wo.status === 'in_progress' ? 'bg-[#B07B1C]/10 border-[#B07B1C]/20 text-[#B07B1C]' : 'bg-[#2C6E9B]/10 border-[#2C6E9B]/20 text-[#2C6E9B]'}`}>
+                {wo.status === 'completed' ? <Check size={12} /> : wo.status === 'in_progress' ? <Clock size={12} /> : <Wrench size={12} />}
               </div>
-              <div className="font-mono text-[11px] text-[#3E4650] dark:text-[#C5BCAD] truncate mt-0.5">{wo.title}</div>
-              <div className="font-mono text-[9px] text-[#8A8175] mt-0.5">{wo.date} • {wo.tech}</div>
-            </div>
-            {canMutate && onUpdateStatus && wo.status !== 'completed' && (
-              <div className="flex items-center gap-1 shrink-0">
-                {wo.status === 'dispatched' && (
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-[11px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">#{wo.id}</span>
+                  <span className="font-mono text-[10px] text-[#6E6558] dark:text-[#A0988A]">{wo.asset}</span>
+                  <Badge variant={wo.status === 'completed' ? 'nominal' : wo.status === 'in_progress' ? 'attention' : 'info'}>{wo.status}</Badge>
+                  {loggedFeedback[wo.id] && (
+                    <span className="font-mono text-[9px] text-[#2E7D5B] bg-[#2E7D5B]/10 px-1.5 py-0.5 rounded border border-[#2E7D5B]/25">
+                      ML Learned: {loggedFeedback[wo.id].replace('_', ' ')}
+                    </span>
+                  )}
+                </div>
+                <div className="font-mono text-[11px] text-[#3E4650] dark:text-[#C5BCAD] truncate mt-0.5">{wo.title}</div>
+                <div className="font-mono text-[9px] text-[#8A8175] mt-0.5">{wo.date} • {wo.tech}</div>
+              </div>
+              {canMutate && (onUpdateStatus || onSubmitFeedback) && wo.status !== 'completed' && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {wo.status === 'dispatched' && onUpdateStatus && (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => onUpdateStatus(wo.id, 'in_progress')}
+                      title="Start work order"
+                    >
+                      <Play size={10} className="mr-1" /> Start
+                    </Button>
+                  )}
                   <Button
-                    variant="secondary"
+                    variant="teal"
                     size="xs"
-                    onClick={() => onUpdateStatus(wo.id, 'in_progress')}
-                    title="Start work order"
+                    onClick={() => handleCompleteClick(wo)}
+                    title="Complete & log root cause to AI"
                   >
-                    <Play size={10} className="mr-1" /> Start
+                    <CheckCircle2 size={10} className="mr-1" /> Complete
                   </Button>
-                )}
-                <Button
-                  variant="teal"
-                  size="xs"
-                  onClick={() => onUpdateStatus(wo.id, 'completed')}
-                  title="Mark completed"
-                >
-                  <CheckCircle2 size={10} className="mr-1" /> Complete
-                </Button>
+                </div>
+              )}
+            </div>
+
+            {/* 1-Tap Technician Feedback Prompt ("Active Learning") */}
+            {feedbackWoId === wo.id && (
+              <div className="mt-2.5 pt-2.5 border-t border-[#D2C9BA] dark:border-[#2C3847] flex flex-wrap items-center justify-between gap-2 animate-in fade-in">
+                <span className="font-mono text-[10px] font-bold text-[#1F2933] dark:text-[#FAF8F4]">
+                  What did you actually find?
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {FEEDBACK_CHOICES.map((choice) => (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      onClick={() => handleFeedbackSelect(wo, choice.id)}
+                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer ${
+                        choice.id === 'false_alarm'
+                          ? 'bg-[#B07B1C]/10 border-[#B07B1C]/30 text-[#B07B1C] hover:bg-[#B07B1C] hover:text-white'
+                          : 'bg-[#2C6E9B]/10 border-[#2C6E9B]/30 text-[#2C6E9B] hover:bg-[#2C6E9B] hover:text-white'
+                      }`}
+                    >
+                      {choice.label}
+                    </button>
+                  ))}
+                  {onUpdateStatus && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFeedbackWoId(null);
+                        onUpdateStatus(wo.id, 'completed');
+                      }}
+                      className="px-2 py-1 rounded text-[10px] font-mono text-[#8A8175] hover:text-[#1F2933] dark:hover:text-[#FAF8F4] cursor-pointer"
+                    >
+                      Skip
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

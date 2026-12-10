@@ -20,7 +20,9 @@ const STALE_MS = 90_000;
  * Streams the newest reading per metric from Aegis Telemetry Cloud.
  * Falls back to the built-in demonstration feed until real hardware reports in.
  */
-export function useLiveFeed(feedMode) {
+export function useLiveFeed(feedMode, options = {}) {
+  const { verifyMode = false } = options;
+  const pollMs = verifyMode ? 1000 : 1800;
   const [readings, setReadings] = useState({});
   const [lastSeen, setLastSeen] = useState(null);
   const [demo, setDemo] = useState({ vib: 6.8, cur: 17.6, temp: 71.8, acoustic: 12 });
@@ -99,12 +101,12 @@ export function useLiveFeed(feedMode) {
     };
 
     checkFlask();
-    const interval = setInterval(checkFlask, 1800);
+    const interval = setInterval(checkFlask, pollMs);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [pollMs]);
 
   // Live stream of new readings.
   useEffect(() => {

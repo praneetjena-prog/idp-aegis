@@ -404,6 +404,36 @@ export function useSharedWorkOrders({ user, isSupabaseConfigured }) {
     }
   }, [facilityId, isSupabaseConfigured, user?.id]);
 
+  const submitWorkOrderFeedback = useCallback(
+    async ({ workOrderId, actualFinding, notes = "", predictedFault = "", markCompleted = true }) => {
+      if (markCompleted) {
+        await updateWorkOrderStatus(workOrderId, "completed");
+      }
+      try {
+        const res = await apiFetch(
+          `/api/work-orders/${encodeURIComponent(workOrderId)}/feedback`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              actual_finding: actualFinding,
+              notes,
+              predicted_fault: predictedFault,
+              mark_completed: markCompleted,
+            }),
+          },
+        );
+        if (res && res.ok) {
+          return await res.json();
+        }
+      } catch {
+        // backend optional in offline demo mode
+      }
+      return { success: true, workOrderId, actualFinding, offline: true };
+    },
+    [updateWorkOrderStatus],
+  );
+
   return {
     workOrders,
     syncSource,
@@ -411,6 +441,7 @@ export function useSharedWorkOrders({ user, isSupabaseConfigured }) {
     createWorkOrder,
     updateWorkOrderStatus,
     clearDispatchedWorkOrders,
+    submitWorkOrderFeedback,
   };
 }
 

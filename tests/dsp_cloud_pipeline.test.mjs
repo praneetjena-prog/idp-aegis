@@ -100,6 +100,25 @@ test("Frontend charts remove Math.random mocks and display ISO 20816-3 & Brick/H
   assert.match(read("src/lib/diagnostics.js"), /export function computePearsonCorrelation/);
 });
 
+test("Upgraded firmware & human-centered ML UI preserve invariants and wire new loops", () => {
+  const ino = read("docs/esp32/aegis_node.ino");
+  assert.match(ino, /BOOT_PIN\s+0/);
+  assert.match(ino, /calibration_mode/);
+  assert.match(ino, /mpu_connected/);
+  assert.match(ino, /TARGET_SAMPLE_HZ\s*=\s*512\.0f/);
+
+  assert.doesNotMatch(
+    read("src/components/dashboard/PredictiveSimulator.jsx"),
+    /Math\.random\(/,
+    "PredictiveSimulator Fault Lab must remain deterministic without Math.random()",
+  );
+  assert.match(read("src/components/dashboard/PredictiveSimulator.jsx"), /Learn Why/);
+  assert.match(read("src/components/dashboard/FacilityOverview.jsx"), /15-Second Shift Briefing/);
+  assert.match(read("src/components/dashboard/WorkOrderHistory.jsx"), /What did you actually find/);
+  assert.match(read("src/components/dashboard/TriageQueue.jsx"), /Verify Fix Live/);
+  assert.match(read("src/components/settings/SettingsPanel.jsx"), /\/api\/ml\/calibrate/);
+});
+
 test("diagnostics math helpers classify ISO 20816-3 zones and Pearson correlation accurately", async () => {
   const src = read("src/lib/diagnostics.js");
   // Verify pure math constants and edge behavior without Vite runtime dependencies

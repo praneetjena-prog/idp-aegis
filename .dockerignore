@@ -11,8 +11,10 @@ backend/*.db
 backend/*.db-wal
 backend/*.db-shm
 backend/logs
+backend/models/*.joblib
 *.log
 docs/esp32/secrets.h
+notebooks
 scripts
 tests
 .vscode
